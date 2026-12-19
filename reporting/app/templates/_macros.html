@@ -1,0 +1,62 @@
+{% macro stage_badge(stage) -%}
+<span class="badge {{ stage | stage_class }}">{{ stage | stage_label }}</span>
+{%- endmacro %}
+
+{% macro status_badge(status) -%}
+<span class="status status-{{ status | status_class }}">{{ status or '—' }}</span>
+{%- endmacro %}
+
+{% macro hbar(value, max_value, cls='') -%}
+{% set pct = (100 * (value or 0) / max_value) if max_value else 0 %}
+<svg class="hbar {{ cls }}" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">
+  <rect x="0" y="0" width="100" height="10" class="hbar-track"/>
+  <rect x="0" y="0" width="{{ '%.2f' | format(pct) }}" height="10" class="hbar-fill"/>
+</svg>
+{%- endmacro %}
+
+{% macro pager(page, endpoint, args) -%}
+{% if page and page.pages > 1 %}
+<nav class="pager" aria-label="Pagination">
+  {% set p = page.query.page %}
+  {% if p > 1 %}<a href="{{ url_for(endpoint, **dict(args, page=p - 1)) }}">‹ Prev</a>{% else %}<span class="disabled">‹ Prev</span>{% endif %}
+  <span>Page {{ p }} of {{ page.pages }} · {{ page.total | num }} objects</span>
+  {% if p < page.pages %}<a href="{{ url_for(endpoint, **dict(args, page=p + 1)) }}">Next ›</a>{% else %}<span class="disabled">Next ›</span>{% endif %}
+</nav>
+{% elif page %}
+<p class="muted small">{{ page.total | num }} object{{ '' if page.total == 1 else 's' }}</p>
+{% endif %}
+{%- endmacro %}
+
+{% macro object_table(rows, show_stage=true, sort_link=none) -%}
+<div class="table-wrap">
+<table class="data">
+  <thead><tr>
+    {% for key, label in [('name','Name'), ('type','Type'), ('id','Object ID'), ('site','Site')] %}
+      <th>{% if sort_link %}{{ sort_link(key, label) }}{% else %}{{ label }}{% endif %}</th>
+    {% endfor %}
+    {% if show_stage %}<th>{% if sort_link %}{{ sort_link('stage', 'Stage') }}{% else %}Stage{% endif %}</th>{% endif %}
+    <th class="num">{% if sort_link %}{{ sort_link('size', 'Size') }}{% else %}Size{% endif %}</th>
+    <th class="num">{% if sort_link %}{{ sort_link('findings', 'Findings') }}{% else %}Findings{% endif %}</th>
+    <th>Rules</th>
+    <th>{% if sort_link %}{{ sort_link('changed', 'Stage changed') }}{% else %}Stage changed{% endif %}</th>
+  </tr></thead>
+  <tbody>
+  {% for o in rows %}
+    <tr>
+      <td><a href="{{ url_for('main.object_detail', key=o.ObjectKey) }}">{{ o.ObjectName or '(unnamed)' }}</a></td>
+      <td>{{ o.ObjectType }}</td>
+      <td class="mono">{{ o.ObjectId }}</td>
+      <td>{{ o.SiteCode }}</td>
+      {% if show_stage %}<td>{{ stage_badge(o.LifecycleStage) }}</td>{% endif %}
+      <td class="num">{{ o.SizeBytes | bytes }}</td>
+      <td class="num">{{ o.OpenFindingCount | num }}</td>
+      <td class="rules">{{ o.RuleNames or '—' }}</td>
+      <td class="nowrap">{{ o.StageChangedUtc | dt }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="9" class="empty">No objects match.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{%- endmacro %}

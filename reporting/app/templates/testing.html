@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% from "_macros.html" import hbar %}
+{% block title %}Testing{% endblock %}
+{% block content %}
+<h1>PowerShell script tests</h1>
+<p class="lead">Pester results for the repository scripts, as recorded in the housekeeping database.</p>
+
+<section class="kpis">
+  <div class="kpi"><span class="kpi-label">Scripts tested</span><span class="kpi-value">{{ totals.scripts | num }}</span></div>
+  <div class="kpi"><span class="kpi-label">Passed</span><span class="kpi-value ok-text">{{ totals.passed | num }}</span></div>
+  <div class="kpi"><span class="kpi-label">Failed</span><span class="kpi-value {{ 'bad-text' if totals.failed }}">{{ totals.failed | num }}</span></div>
+  <div class="kpi"><span class="kpi-label">Skipped</span><span class="kpi-value">{{ totals.skipped | num }}</span></div>
+  <div class="kpi"><span class="kpi-label">Pass rate</span><span class="kpi-value">{{ (totals.pass_rate ~ '%') if totals.pass_rate is not none else '—' }}</span></div>
+</section>
+
+<section class="card">
+  <div class="table-wrap">
+  <table class="data">
+    <thead><tr><th>Script</th><th>Category</th><th class="num">Passed</th><th class="num">Failed</th><th class="num">Skipped</th><th>Result</th><th>Last executed (UTC)</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      {% set total = (r.Passed or 0) + (r.Failed or 0) + (r.Skipped or 0) %}
+      <tr>
+        <td class="mono">{{ r.ScriptName }}</td>
+        <td>{{ r.Category or '—' }}</td>
+        <td class="num">{{ r.Passed | num }}</td>
+        <td class="num {{ 'bad-text' if r.Failed }}">{{ r.Failed | num }}</td>
+        <td class="num">{{ r.Skipped | num }}</td>
+        <td class="bar-cell">{{ hbar(r.Passed or 0, total, 'pass' if not r.Failed else 'fail') }}</td>
+        <td class="nowrap">{{ r.LastExecutedUtc | dt }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="empty">No test results recorded.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

@@ -9,8 +9,12 @@
 ##                                                                 ##
 #####################################################################
 
+[CmdletBinding(SupportsShouldProcess)]
+param()
 
-# CSV file with two columns, headers: SoftwareName, AssignmentID
+
+# CSV file with two columns, headers: SoftwareName, DeploymentID
+# (a column named AssignmentID is also accepted for the deployment ID)
 $PkgDeployments = Import-CSV  -Path 'C:\Temp\Pkg Deployments to Delete.csv' 
 
 # Load the ConfigMgr module
@@ -22,12 +26,22 @@ Set-Location ("$SiteCode" + ":")
 foreach ($PkgDeployment in $PkgDeployments)
 {
     Write-Host "Processing package '$($PkgDeployment.SoftwareName)'" -ForegroundColor Yellow
-    Write-Host "  DeploymentID = $($PkgDeployment.DeploymentID)"
+    $DeploymentID = $PkgDeployment.DeploymentID
+    If (-not $DeploymentID)
+    {
+        $DeploymentID = $PkgDeployment.AssignmentID
+    }
+    Write-Host "  DeploymentID = $DeploymentID"
+    If (-not $DeploymentID)
+    {
+        Write-Host "  No DeploymentID in the CSV row...skipping" -ForegroundColor Red
+        Continue
+    }
 
     # Get the deployment
     Try
     {
-        $Deployment = Get-CMPackageDeployment -Name $PkgDeployment.SoftwareName -ErrorAction Stop | Where {$_.AdvertisementID -eq $PkgDeployment.DeploymentID} -ErrorAction Stop
+        $Deployment = Get-CMPackageDeployment -Name $PkgDeployment.SoftwareName -ErrorAction Stop | Where {$_.AdvertisementID -eq $DeploymentID} -ErrorAction Stop
         If ($Deployment)
         {
             Write-Host "  Found package deployment '$($Deployment.AdvertisementName)' to collection ID '$($Deployment.CollectionID)'" -ForegroundColor Green
@@ -47,6 +61,10 @@ foreach ($PkgDeployment in $PkgDeployments)
     # Delete the deployment
     Try
     {
+        If (-not $PSCmdlet.ShouldProcess("'$($PkgDeployment.SoftwareName)' deployment $DeploymentID", 'Remove package deployment'))
+        {
+            Continue
+        }
         Remove-CMPackageDeployment -InputObject $Deployment -Force -ErrorAction Stop
         Write-Host "  Package deployment successfully deleted!" -ForegroundColor Green
     }

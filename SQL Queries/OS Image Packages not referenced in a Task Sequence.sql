@@ -2,9 +2,11 @@
 
 Select Name, PackageID, PkgSourcePath 
 from v_ImagePackage ip
-where ip.PackageID not in (
-	Select distinct ReferencePackageID 
-	from dbo.v_TaskSequenceReferencesInfo
-	where ReferencePackageType = 257
+-- NOT EXISTS (not NOT IN) so a NULL reference ID can't hide every result.
+where not exists (
+	Select 1
+	from dbo.v_TaskSequenceReferencesInfo tsr
+	where tsr.ReferencePackageID = ip.PackageID
+	and tsr.ReferencePackageType = 257
 )
 Order by Name

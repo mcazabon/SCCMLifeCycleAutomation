@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% from "_macros.html" import stage_badge, status_badge, hbar %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Lifecycle overview</h1>
+<p class="lead">Unused and legacy ConfigMgr objects move from discovery through review and archive until an
+administrator deletes them with the repository's PowerShell scripts.</p>
+
+<section class="pipeline" aria-label="Lifecycle pipeline">
+  {% for stage in pipeline %}
+    {% set s = summary.stages[stage] %}
+    <a class="stage-card {{ stage | stage_class }}" href="{{ url_for('main.objects', stage=stage) if stage != 'Deleted' else url_for('main.deletion') }}">
+      <span class="stage-name">{{ stage | stage_label }}</span>
+      <span class="stage-count">{{ s.count | num }}</span>
+      <span class="stage-size">{{ s.size | bytes }}</span>
+    </a>
+    {% if not loop.last %}<span class="arrow" aria-hidden="true">→</span>{% endif %}
+  {% endfor %}
+  {% set ex = summary.stages['Excluded'] %}
+  <a class="stage-card stage-excluded side" href="{{ url_for('main.objects', stage='Excluded') }}">
+    <span class="stage-name">Excluded</span>
+    <span class="stage-count">{{ ex.count | num }}</span>
+    <span class="stage-size">kept on purpose</span>
+  </a>
+</section>
+
+<section class="kpis">
+  <div class="kpi"><span class="kpi-label">Tracked objects</span><span class="kpi-value">{{ summary.total | num }}</span></div>
+  <div class="kpi"><span class="kpi-label">Reclaimable content</span><span class="kpi-value">{{ summary.reclaimable | bytes }}</span>
+    <span class="kpi-note">Discovered + under review + archived</span></div>
+  <div class="kpi"><span class="kpi-label">Reclaimed so far</span><span class="kpi-value">{{ summary.reclaimed | bytes }}</span>
+    <span class="kpi-note">Objects reconciled as deleted</span></div>
+  <div class="kpi">
+    <span class="kpi-label">Latest collection run</span>
+    {% if latest_run %}
+      <span class="kpi-value small">{{ status_badge(latest_run.Status) }}</span>
+      <span class="kpi-note">{{ latest_run.StartedUtc | dt }} UTC · {{ latest_run.SiteCode }} · {{ latest_run.FindingCount | num }} findings
+        · {{ latest_run.RulesSucceeded | num }} ok / {{ latest_run.RulesFailed | num }} failed rules</span>
+    {% else %}
+      <span class="kpi-value small muted">No runs recorded</span>
+    {% endif %}
+  </div>
+</section>
+
+<div class="grid-2">
+  <section class="card">
+    <h2>Objects by type</h2>
+    {% if summary.types %}
+    <table class="bars">
+      {% for name, t in summary.types %}
+      <tr>
+        <th scope="row"><a href="{{ url_for('main.objects', type=name) }}">{{ name }}</a></th>
+        <td class="bar-cell">{{ hbar(t.total, summary.max_type) }}</td>
+        <td class="num">{{ t.total | num }}</td>
+        <td class="num muted">{{ t.size | bytes }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% else %}<p class="empty">No objects discovered yet.</p>{% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Script test health</h2>
+    {% if tests.scripts %}
+      <div class="test-summary">
+        <div><span class="big ok">{{ tests.passed | num }}</span> passed</div>
+        <div><span class="big {{ 'bad' if tests.failed else 'muted' }}">{{ tests.failed | num }}</span> failed</div>
+        <div><span class="big muted">{{ tests.skipped | num }}</span> skipped</div>
+        <div><span class="big">{{ tests.pass_rate if tests.pass_rate is not none else '—' }}{{ '%' if tests.pass_rate is not none }}</span> pass rate</div>
+      </div>
+      {% if tests.failing %}
+        <p class="small">Scripts with failing tests:</p>
+        <ul class="compact">{% for r in tests.failing %}<li><span class="mono">{{ r.ScriptName }}</span> — {{ r.Failed }} failed</li>{% endfor %}</ul>
+      {% else %}
+        <p class="small ok-text">All {{ tests.scripts }} tested scripts are passing.</p>
+      {% endif %}
+      <p><a href="{{ url_for('main.testing') }}">View test results →</a></p>
+    {% else %}
+      <p class="empty">No PowerShell script test results have been recorded.</p>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card">
+  <h2>Lifecycle activity — last 90 days</h2>
+  {% if timeline.has_data %}
+  <svg class="timeline" viewBox="0 0 {{ timeline.width }} {{ timeline.height }}" role="img" aria-label="Lifecycle transitions per day">
+    <line x1="{{ timeline.pad_left }}" y1="{{ timeline.baseline }}" x2="{{ timeline.width - 6 }}" y2="{{ timeline.baseline }}" class="axis"/>
+    <text x="{{ timeline.pad_left - 6 }}" y="14" class="axis-label" text-anchor="end">{{ timeline.max }}</text>
+    <text x="{{ timeline.pad_left - 6 }}" y="{{ timeline.baseline }}" class="axis-label" text-anchor="end">0</text>
+    {% for b in timeline.bars %}
+      <g><title>{{ b.date }}: {% for s in b.segments %}{{ s.stage | stage_label }} {{ s.count }}{{ ', ' if not loop.last }}{% endfor %}</title>
+      {% for s in b.segments %}<rect x="{{ b.x }}" y="{{ s.y }}" width="{{ b.w }}" height="{{ s.h }}" class="seg {{ s.stage | stage_class }}"/>{% endfor %}
+      </g>
+    {% endfor %}
+    {% for l in timeline.labels %}<text x="{{ l.x }}" y="{{ timeline.height - 4 }}" class="axis-label" text-anchor="middle">{{ l.text }}</text>{% endfor %}
+  </svg>
+  <ul class="legend">
+    {% for stage, total in timeline.legend %}<li><span class="swatch {{ stage | stage_class }}"></span>{{ stage | stage_label }} ({{ total | num }})</li>{% endfor %}
+  </ul>
+  {% else %}
+    <p class="empty">No lifecycle transitions in the last 90 days.</p>
+  {% endif %}
+</section>
+{% endblock %}

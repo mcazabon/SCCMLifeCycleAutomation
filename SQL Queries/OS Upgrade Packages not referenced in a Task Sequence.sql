@@ -2,9 +2,11 @@
 
 Select Name, PkgID, Source 
 from vSMS_OSInstallPackage osip
-where osip.PkgID not in (
-	Select distinct ReferencePackageID 
-	from dbo.v_TaskSequenceReferencesInfo
-	where ReferencePackageType = 259
+-- NOT EXISTS (not NOT IN) so a NULL reference ID can't hide every result.
+where not exists (
+	Select 1
+	from dbo.v_TaskSequenceReferencesInfo tsr
+	where tsr.ReferencePackageID = osip.PkgID
+	and tsr.ReferencePackageType = 259
 )
 Order by Name

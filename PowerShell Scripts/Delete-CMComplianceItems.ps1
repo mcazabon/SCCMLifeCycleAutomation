@@ -6,6 +6,9 @@
 ##                                                                 ##
 #####################################################################
 
+[CmdletBinding(SupportsShouldProcess)]
+param()
+
 $ComplianceItemsToDelete = @(
     'ComplianceItem1'
     'ComplianceItem2'
@@ -26,13 +29,20 @@ Foreach ($ComplianceItem in $ComplianceItemsToDelete)
     Write-Host "Processing compliance item '$ComplianceItem'" -ForegroundColor Yellow
     Try
     {
-        $CI = Get-CMConfigurationItem -Name $ComplianceItem -Fast -ErrorAction Stop   
+        $Found = @(Get-CMConfigurationItem -Name $ComplianceItem -Fast -ErrorAction Stop)
     }
     Catch
     {
         Write-host "  An error occured: $_" -ForegroundColor Red
         Continue
     }
+    # -Name accepts wildcards: only continue when exactly one object has exactly this name
+    If ($Found.Count -gt 1)
+    {
+        Write-Host "  '$ComplianceItem' matches $($Found.Count) compliance items (wildcard or duplicate name)...skipping" -ForegroundColor Red
+        Continue
+    }
+    $CI = $Found | Where-Object { $_.LocalizedDisplayName -eq $ComplianceItem }
     If ($CI)
     {
         Write-host "  Found compliance item with unique ID '$($CI.CI_UniqueID)'" -ForegroundColor Green
@@ -40,6 +50,10 @@ Foreach ($ComplianceItem in $ComplianceItemsToDelete)
         # Delete compliance item
         Try
         {
+            If (-not $PSCmdlet.ShouldProcess("'$ComplianceItem'", 'Remove compliance item'))
+            {
+                Continue
+            }
             $CI | Remove-CMConfigurationItem -Force -ErrorAction Stop
             Write-Host "  Successfully deleted compliance item!" -ForegroundColor Green
         }

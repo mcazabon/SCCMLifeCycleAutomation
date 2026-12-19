@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% from "_macros.html" import hbar %}
+{% block title %}Deletion{% endblock %}
+{% block content %}
+<h1>Deleted objects</h1>
+<p class="lead">Objects removed from ConfigMgr by the PowerShell deletion scripts and reconciled by the collector.</p>
+
+<section class="kpis">
+  <div class="kpi"><span class="kpi-label">Objects deleted</span><span class="kpi-value">{{ total | num }}</span></div>
+  <div class="kpi"><span class="kpi-label">Content reclaimed</span><span class="kpi-value">{{ total_size | bytes }}</span></div>
+</section>
+
+{% if by_type %}
+<section class="card">
+  <h2>By type</h2>
+  <table class="bars">
+    {% for name, grp in by_type.items() %}
+    <tr><th scope="row">{{ name }}</th><td class="bar-cell">{{ hbar(grp.rows | length, max_type, 'deleted') }}</td>
+      <td class="num">{{ grp.rows | length }}</td><td class="num muted">{{ grp.size | bytes }}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Deletion log</h2>
+  <div class="table-wrap">
+  <table class="data">
+    <thead><tr><th>Name</th><th>Type</th><th>Object ID</th><th>Site</th><th>Archived (UTC)</th><th>Deleted (UTC)</th><th class="num">Reclaimed</th></tr></thead>
+    <tbody>
+    {% for o in rows %}
+      <tr>
+        <td><a href="{{ url_for('main.object_detail', key=o.ObjectKey) }}">{{ o.ObjectName or '(unnamed)' }}</a></td>
+        <td>{{ o.ObjectType }}</td>
+        <td class="mono">{{ o.ObjectId }}</td>
+        <td>{{ o.SiteCode }}</td>
+        <td class="nowrap">{{ o.LastArchivedUtc | dt }}</td>
+        <td class="nowrap">{{ o.StageChangedUtc | dt }}</td>
+        <td class="num">{{ o.SizeBytes | bytes }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="empty">No objects have been reconciled as deleted yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

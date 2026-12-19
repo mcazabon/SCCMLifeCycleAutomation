@@ -6,6 +6,9 @@
 ##                                                                 ##
 #####################################################################
 
+[CmdletBinding(SupportsShouldProcess)]
+param()
+
 $TaskSequencesToDelete = @(
     'TaskSequence1'
     'TaskSequence2'
@@ -26,13 +29,20 @@ Foreach ($TaskSequence in $TaskSequencesToDelete)
     Write-Host "Processing task sequence '$TaskSequence'" -ForegroundColor Yellow
     Try
     {
-        $TS = Get-CMTaskSequence -Name $TaskSequence -ErrorAction Stop   
+        $Found = @(Get-CMTaskSequence -Name $TaskSequence -ErrorAction Stop)
     }
     Catch
     {
         Write-host "  An error occured: $_" -ForegroundColor Red
         Continue
     }
+    # -Name accepts wildcards: only continue when exactly one object has exactly this name
+    If ($Found.Count -gt 1)
+    {
+        Write-Host "  '$TaskSequence' matches $($Found.Count) task sequences (wildcard or duplicate name)...skipping" -ForegroundColor Red
+        Continue
+    }
+    $TS = $Found | Where-Object { $_.Name -eq $TaskSequence }
     If ($TS)
     {
         Write-host "  Found task sequence with Package ID '$($TS.PackageID)'" -ForegroundColor Green
@@ -40,6 +50,10 @@ Foreach ($TaskSequence in $TaskSequencesToDelete)
         # Delete task sequence
         Try
         {
+            If (-not $PSCmdlet.ShouldProcess("'$TaskSequence'", 'Remove task sequence'))
+            {
+                Continue
+            }
             $TS | Remove-CMTaskSequence -Force -ErrorAction Stop
             Write-Host "  Successfully deleted task sequence!" -ForegroundColor Green
         }

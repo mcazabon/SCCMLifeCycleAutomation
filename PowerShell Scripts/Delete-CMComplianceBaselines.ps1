@@ -6,6 +6,9 @@
 ##                                                                 ##
 #####################################################################
 
+[CmdletBinding(SupportsShouldProcess)]
+param()
+
 $ComplianceBaselinesToDelete = @(
     'Baseline1'
     'Baseline2'
@@ -26,13 +29,20 @@ Foreach ($ComplianceBaseline in $ComplianceBaselinesToDelete)
     Write-Host "Processing compliance baseline '$ComplianceBaseline'" -ForegroundColor Yellow
     Try
     {
-        $CB = Get-CMBaseline -Name $ComplianceBaseline -ErrorAction Stop   
+        $Found = @(Get-CMBaseline -Name $ComplianceBaseline -ErrorAction Stop)
     }
     Catch
     {
         Write-host "  An error occured: $_" -ForegroundColor Red
         Continue
     }
+    # -Name accepts wildcards: only continue when exactly one object has exactly this name
+    If ($Found.Count -gt 1)
+    {
+        Write-Host "  '$ComplianceBaseline' matches $($Found.Count) compliance baselines (wildcard or duplicate name)...skipping" -ForegroundColor Red
+        Continue
+    }
+    $CB = $Found | Where-Object { $_.LocalizedDisplayName -eq $ComplianceBaseline }
     If ($CB)
     {
         Write-host "  Found baseline with unique ID '$($CB.CI_UniqueID)'" -ForegroundColor Green
@@ -40,6 +50,10 @@ Foreach ($ComplianceBaseline in $ComplianceBaselinesToDelete)
         # Delete baseline
         Try
         {
+            If (-not $PSCmdlet.ShouldProcess("'$ComplianceBaseline'", 'Remove compliance baseline'))
+            {
+                Continue
+            }
             $CB | Remove-CMBaseline -Force -ErrorAction Stop
             Write-Host "  Successfully deleted compliance baseline!" -ForegroundColor Green
         }

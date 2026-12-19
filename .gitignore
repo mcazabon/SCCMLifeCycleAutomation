@@ -1,0 +1,12 @@
+/retired-applications.csv
+reporting/.venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/results/
+tests/.work/
+*.log
+.env
+.env.*
+!.env.example

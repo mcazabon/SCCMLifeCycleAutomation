@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_macros.html" import object_table, pager %}
+{% block title %}Objects{% endblock %}
+{% set base_args = {'stage': query.stage or '', 'type': query.object_type or '', 'rule': query.rule or '', 'q': query.search or '', 'sort': query.sort, 'dir': query.direction} %}
+{% macro sort_link(key, label) -%}
+  {% set active = query.sort == key %}
+  {% set next_dir = 'asc' if (active and query.direction == 'desc') or (not active and key in ('name','type','id','site','stage')) else 'desc' %}
+  <a class="sort {{ 'active ' ~ query.direction if active }}" href="{{ url_for('main.objects', **dict(base_args, sort=key, dir=next_dir, page=1)) }}">{{ label }}{% if active %}<span aria-hidden="true">{{ ' ▲' if query.direction == 'asc' else ' ▼' }}</span>{% endif %}</a>
+{%- endmacro %}
+{% block content %}
+<h1>Objects</h1>
+<form class="filters" method="get" action="{{ url_for('main.objects') }}">
+  <label>Search <input type="search" name="q" value="{{ query.search or '' }}" placeholder="Name, ID or content source" maxlength="200"></label>
+  <label>Stage
+    <select name="stage">
+      <option value="">All stages</option>
+      {% for s in all_stages %}<option value="{{ s }}" {{ 'selected' if query.stage == s }}>{{ s | stage_label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Type
+    <select name="type">
+      <option value="">All types</option>
+      {% for t in types %}<option value="{{ t }}" {{ 'selected' if query.object_type == t }}>{{ t }}</option>{% endfor %}
+      {% if query.object_type and query.object_type not in types %}<option value="{{ query.object_type }}" selected>{{ query.object_type }}</option>{% endif %}
+    </select>
+  </label>
+  <label>Rule
+    <select name="rule">
+      <option value="">All rules</option>
+      {% for r in rule_names %}<option value="{{ r }}" {{ 'selected' if query.rule == r }}>{{ r }}</option>{% endfor %}
+      {% if query.rule and query.rule not in rule_names %}<option value="{{ query.rule }}" selected>{{ query.rule }}</option>{% endif %}
+    </select>
+  </label>
+  <input type="hidden" name="sort" value="{{ query.sort }}">
+  <input type="hidden" name="dir" value="{{ query.direction }}">
+  <button type="submit" class="btn btn-primary">Apply</button>
+  <a class="btn btn-link" href="{{ url_for('main.objects') }}">Reset</a>
+</form>
+
+{% if page %}
+  {{ object_table(page.rows, sort_link=sort_link) }}
+  {{ pager(page, 'main.objects', base_args) }}
+{% else %}
+  <p class="empty">Objects cannot be listed right now.</p>
+{% endif %}
+{% endblock %}

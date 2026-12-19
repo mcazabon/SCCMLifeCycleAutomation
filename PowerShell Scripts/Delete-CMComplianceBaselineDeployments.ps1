@@ -9,6 +9,9 @@
 ##                                                                 ##
 #####################################################################
 
+[CmdletBinding(SupportsShouldProcess)]
+param()
+
 
 # CSV file with two columns, headers: Baseline, AssignmentID
 $CBDeployments = Import-CSV  -Path 'C:\Temp\Compliance Baseline Deployments to Delete.csv' 
@@ -47,6 +50,10 @@ foreach ($CBDeployment in $CBDeployments)
     # Delete the deployment
     Try
     {
+        If (-not $PSCmdlet.ShouldProcess("'$($CBDeployment.Baseline)' deployment $($CBDeployment.AssignmentID)", 'Remove compliance baseline deployment'))
+        {
+            Continue
+        }
         Remove-CMBaselineDeployment -InputObject $Deployment -Force -ErrorAction Stop
         Write-Host "  Baseline deployment successfully deleted!" -ForegroundColor Green
     }

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge, object_table, pager %}
+{% block title %}{{ rule.RuleName if rule else 'Rule' }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="{{ url_for('main.discovery') }}">Discovery</a> › Rule</p>
+{% if rule %}
+<h1>{{ rule.RuleName }}</h1>
+<dl class="facts">
+  <div><dt>Category</dt><dd>{{ rule.Category or '—' }}</dd></div>
+  <div><dt>Object type</dt><dd>{{ rule.ObjectType }}</dd></div>
+  <div><dt>Enabled</dt><dd>{{ 'Yes' if rule.IsEnabled else 'No' }}</dd></div>
+  <div><dt>Open findings</dt><dd>{{ rule.OpenFindingCount | num }}</dd></div>
+  <div><dt>Last run (UTC)</dt><dd>{{ rule.LastRunUtc | dt }}</dd></div>
+  <div><dt>Last status</dt><dd>{{ status_badge(rule.LastRunStatus) if rule.LastRunStatus else '—' }}</dd></div>
+  {% if rule.Description %}<div class="wide"><dt>Description</dt><dd>{{ rule.Description }}</dd></div>{% endif %}
+  {% if rule.SqlFileName %}<div class="wide"><dt>Query file</dt><dd class="mono">SQL Queries\{{ rule.SqlFileName }}</dd></div>{% endif %}
+  {% if rule.LastErrorMessage %}<div class="wide"><dt>Last error</dt><dd class="bad-text">{{ rule.LastErrorMessage }}</dd></div>{% endif %}
+</dl>
+<section class="card">
+  <h2>Objects flagged by this rule</h2>
+  <p class="small"><a href="{{ url_for('main.objects', rule=rule.RuleName) }}">Open in the object browser with more filters →</a></p>
+  {% if page %}
+    {{ object_table(page.rows) }}
+    {{ pager(page, 'main.rule_detail', {'rule_id': rule.RuleId, 'sort': query.sort, 'dir': query.direction}) }}
+  {% endif %}
+</section>
+{% else %}
+<h1>Rule unavailable</h1>
+<p class="empty">The rule could not be loaded.</p>
+{% endif %}
+{% endblock %}

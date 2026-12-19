@@ -9,6 +9,9 @@
 ##                                                                 ##
 #####################################################################
 
+[CmdletBinding(SupportsShouldProcess)]
+param()
+
 
 # CSV file with two columns, headers: SoftwareName, AssignmentID
 $AppDeployments = Import-CSV  -Path 'C:\Temp\App Deployments to Delete.csv' 
@@ -47,6 +50,10 @@ foreach ($AppDeployment in $AppDeployments)
     # Delete the deployment
     Try
     {
+        If (-not $PSCmdlet.ShouldProcess("'$($AppDeployment.SoftwareName)' deployment $($AppDeployment.AssignmentID)", 'Remove application deployment'))
+        {
+            Continue
+        }
         Remove-CMApplicationDeployment -InputObject $Deployment -Force -ErrorAction Stop
         Write-Host "  Application deployment successfully deleted!" -ForegroundColor Green
     }

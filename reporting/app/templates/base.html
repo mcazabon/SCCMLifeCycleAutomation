@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Dashboard{% endblock %} · ConfigMgr Housekeeping</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='site.css') }}">
+  <link rel="icon" href="data:,">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 6h16M4 12h10M4 18h6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>
+    </span>
+    <a href="{{ url_for('main.dashboard') }}">ConfigMgr Housekeeping</a>
+    <span class="subtitle">Discovery → Archive → Deletion</span>
+  </div>
+  {% set ep = request.endpoint or '' %}
+  <nav>
+    <a href="{{ url_for('main.dashboard') }}" class="{{ 'active' if ep == 'main.dashboard' }}">Dashboard</a>
+    <a href="{{ url_for('main.discovery') }}" class="{{ 'active' if ep in ('main.discovery', 'main.rule_detail') }}">Discovery</a>
+    <a href="{{ url_for('main.objects') }}" class="{{ 'active' if ep in ('main.objects', 'main.object_detail') }}">Objects</a>
+    <a href="{{ url_for('main.archive') }}" class="{{ 'active' if ep == 'main.archive' }}">Archive</a>
+    <a href="{{ url_for('main.deletion') }}" class="{{ 'active' if ep == 'main.deletion' }}">Deletion</a>
+    <a href="{{ url_for('main.testing') }}" class="{{ 'active' if ep == 'main.testing' }}">Testing</a>
+  </nav>
+  <div class="user" title="Recorded as Actor for lifecycle changes">{{ current_actor }}</div>
+</header>
+
+{% if data_issues %}
+<div class="banner banner-bad" role="alert">
+  {% if db_down %}
+    <strong>Housekeeping database unavailable.</strong>
+    The site cannot reach the ConfigMgrHousekeeping database, so figures below are empty.
+    Check <code>HK_DB_CONN</code>, SQL Server availability and your Windows permissions, then reload.
+  {% else %}
+    <strong>Some reporting data is not available yet.</strong>
+    The database is reachable but one or more <code>hk</code> views could not be read
+    (the schema may not be deployed yet). Affected: {{ data_issues | map(attribute='label') | unique | join(', ') }}.
+  {% endif %}
+  <details><summary>Technical details</summary>
+    <ul>{% for i in data_issues %}<li><strong>{{ i.label }}</strong> ({{ i.kind }}): {{ i.detail }}</li>{% endfor %}</ul>
+  </details>
+</div>
+{% endif %}
+
+<main>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}
+      <div class="flash flash-{{ category }}" role="status">{{ message }}</div>
+    {% endfor %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</main>
+<footer>
+  Read-only reporting over the <code>hk</code> schema. Lifecycle changes are recorded via
+  <code>hk.usp_TransitionStage</code>; deletions are performed only by administrators running the
+  scripts in <code>PowerShell Scripts\</code>, then reconciled by the collector.
+</footer>
+</body>
+</html>

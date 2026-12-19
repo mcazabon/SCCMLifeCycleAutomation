@@ -9,6 +9,9 @@
 ##                                                                 ##
 #####################################################################
 
+[CmdletBinding(SupportsShouldProcess)]
+param()
+
 
 # CSV file with two columns, headers: TaskSequence, DeploymentID
 $TSDeployments = Import-CSV  -Path 'C:\Temp\Task Sequence Deployments to Delete.csv' 
@@ -47,6 +50,10 @@ foreach ($TSDeployment in $TSDeployments)
     # Delete the deployment
     Try
     {
+        If (-not $PSCmdlet.ShouldProcess("'$($TSDeployment.TaskSequence)' deployment $($TSDeployment.DeploymentID)", 'Remove task sequence deployment'))
+        {
+            Continue
+        }
         Remove-CMTaskSequenceDeployment -InputObject $Deployment -Force -ErrorAction Stop
         Write-Host "  Task sequence deployment successfully deleted!" -ForegroundColor Green
     }

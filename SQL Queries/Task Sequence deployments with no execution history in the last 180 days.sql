@@ -4,7 +4,7 @@ Select
 	summ.SoftwareName as 'Task Sequence',
 	summ.CollectionName as 'Targeted Collection',
 	ts.MaxExecutionTime as 'Last Execution Time',
-	DateDiff(day,ts.MaxExecutionTime,GetDate()) as 'Days Since Last Exection'
+	DateDiff(day,ts.MaxExecutionTime,GetDate()) as 'Days Since Last Execution'
 from vDeploymentSummary summ
 Inner Join (
 	Select Max(ExecutionTime) as 'MaxExecutionTime',AdvertisementID
