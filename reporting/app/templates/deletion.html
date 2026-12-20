@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import hbar %}
+{% from "_macros.html" import hbar, grid with context %}
 {% block title %}Deletion{% endblock %}
 {% block content %}
 <h1>Deleted objects</h1>
@@ -24,25 +24,6 @@
 
 <section class="card">
   <h2>Deletion log</h2>
-  <div class="table-wrap">
-  <table class="data">
-    <thead><tr><th>Name</th><th>Type</th><th>Object ID</th><th>Site</th><th>Archived (UTC)</th><th>Deleted (UTC)</th><th class="num">Reclaimed</th></tr></thead>
-    <tbody>
-    {% for o in rows %}
-      <tr>
-        <td><a href="{{ url_for('main.object_detail', key=o.ObjectKey) }}">{{ o.ObjectName or '(unnamed)' }}</a></td>
-        <td>{{ o.ObjectType }}</td>
-        <td class="mono">{{ o.ObjectId }}</td>
-        <td>{{ o.SiteCode }}</td>
-        <td class="nowrap">{{ o.LastArchivedUtc | dt }}</td>
-        <td class="nowrap">{{ o.StageChangedUtc | dt }}</td>
-        <td class="num">{{ o.SizeBytes | bytes }}</td>
-      </tr>
-    {% else %}
-      <tr><td colspan="7" class="empty">No objects have been reconciled as deleted yet.</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
+  {{ grid(table) }}
 </section>
 {% endblock %}

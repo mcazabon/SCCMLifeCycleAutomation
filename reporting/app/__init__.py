@@ -9,24 +9,39 @@ from datetime import date, datetime
 from flask import Flask, abort, render_template, request, session
 from markupsafe import Markup
 
-from .config import load_config
+from .config import ENVIRONMENTS, load_config
 from .lifecycle import STAGE_LABELS
 
 __all__ = ["create_app"]
 
 
-def create_app(config: dict | None = None, repository=None) -> Flask:
+def create_app(config: dict | None = None, repository=None, repositories: dict | None = None) -> Flask:
+    """``repository`` serves the default environment; ``repositories`` maps DEV/UAT/PROD to repositories."""
     app = Flask(__name__)
     app.config.update(load_config())
     if config:
         app.config.update(config)
     app.debug = False
 
-    if repository is None:
-        from .data import SqlRepository
+    if repositories is None:
+        if repository is not None:
+            repositories = {app.config["HK_DEFAULT_ENV"]: repository}
+        else:
+            from .data import SqlRepository
 
-        repository = SqlRepository(app.config["HK_DB_CONN"], app.config.get("HK_DB_TIMEOUT", 5))
-    app.extensions["hk_repo"] = repository
+            timeout = app.config.get("HK_DB_TIMEOUT", 5)
+            repositories = {env: SqlRepository(conn, timeout) for env, conn in app.config["HK_ENV_CONNS"].items()}
+    unknown = set(repositories) - set(ENVIRONMENTS)
+    if unknown or not repositories:
+        raise ValueError(f"Repositories must be keyed by {', '.join(ENVIRONMENTS)}; got {sorted(repositories)}.")
+    from .data import ReadOnlyRepository
+
+    default_env = app.config["HK_DEFAULT_ENV"]
+    if default_env not in repositories:
+        raise ValueError(f"The default environment {default_env} has no repository.")
+    app.extensions["hk_repos"] = {
+        env: repositories[env] if env == default_env else ReadOnlyRepository(repositories[env], env)
+        for env in ENVIRONMENTS if env in repositories}
 
     _register_csrf(app)
     _register_filters(app)

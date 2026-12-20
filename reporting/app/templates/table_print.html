@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% from "_macros.html" import grid with context %}
+{% block title %}{{ spec.title }}{% endblock %}
+{% block content %}
+<h1>{{ page_title }}</h1>
+<p class="lead">{{ spec.title }} — {{ current_env_label }}</p>
+{% if table is none %}
+<p class="empty">{{ spec.title }} is unavailable.</p>
+{% else %}
+{{ grid(table, anchors) }}
+{% endif %}
+{% endblock %}

@@ -1,29 +1,10 @@
 {% extends "base.html" %}
-{% from "_macros.html" import object_table, pager %}
+{% from "_macros.html" import object_table, pager with context %}
 {% block title %}Objects{% endblock %}
-{% set base_args = {'stage': query.stage or '', 'type': query.object_type or '', 'rule': query.rule or '', 'q': query.search or '', 'protected': '1' if query.protected else '', 'sort': query.sort, 'dir': query.direction} %}
-{% macro sort_link(key, label) -%}
-  {% set active = query.sort == key %}
-  {% set next_dir = 'asc' if (active and query.direction == 'desc') or (not active and key in ('name','type','id','site','stage')) else 'desc' %}
-  <a class="sort {{ 'active ' ~ query.direction if active }}" href="{{ url_for('main.objects', **dict(base_args, sort=key, dir=next_dir, page=1)) }}">{{ label }}{% if active %}<span aria-hidden="true">{{ ' ▲' if query.direction == 'asc' else ' ▼' }}</span>{% endif %}</a>
-{%- endmacro %}
 {% block content %}
 <h1>Objects</h1>
-<form class="filters" method="get" action="{{ url_for('main.objects') }}">
+<form id="objects-filter" class="filters" method="get" action="{{ url_for('main.objects') }}">
   <label>Search <input type="search" name="q" value="{{ query.search or '' }}" placeholder="Name, ID or content source" maxlength="200"></label>
-  <label>Stage
-    <select name="stage">
-      <option value="">All stages</option>
-      {% for s in all_stages %}<option value="{{ s }}" {{ 'selected' if query.stage == s }}>{{ s | stage_label }}</option>{% endfor %}
-    </select>
-  </label>
-  <label>Type
-    <select name="type">
-      <option value="">All types</option>
-      {% for t in types %}<option value="{{ t }}" {{ 'selected' if query.object_type == t }}>{{ t }}</option>{% endfor %}
-      {% if query.object_type and query.object_type not in types %}<option value="{{ query.object_type }}" selected>{{ query.object_type }}</option>{% endif %}
-    </select>
-  </label>
   <label>Rule
     <select name="rule">
       <option value="">All rules</option>
@@ -39,12 +20,15 @@
   </label>
   <input type="hidden" name="sort" value="{{ query.sort }}">
   <input type="hidden" name="dir" value="{{ query.direction }}">
+  {% if query.object_type %}<input type="hidden" name="type" value="{{ query.object_type }}">{% endif %}
+  {% if query.stage %}<input type="hidden" name="stage" value="{{ query.stage }}">{% endif %}
   <button type="submit" class="btn btn-primary">Apply</button>
   <a class="btn btn-link" href="{{ url_for('main.objects') }}">Reset</a>
 </form>
+<p class="muted small">Select a column heading to sort. Pick a Type or Stage under the headings to filter straight away. Type in the other boxes (for example Size <code>&gt;1GB</code>, Findings <code>&gt;0</code>, Stage changed <code>&gt;=2026-12-01</code>) and press <kbd>Enter</kbd> or select <strong>Apply</strong>.</p>
 
 {% if page %}
-  {{ object_table(page.rows, sort_link=sort_link) }}
+  {{ object_table(page.rows, query=query, endpoint='main.objects', args=base_args, form='objects-filter', types=types) }}
   {{ pager(page, 'main.objects', base_args) }}
 {% else %}
   <p class="empty">Objects cannot be listed right now.</p>

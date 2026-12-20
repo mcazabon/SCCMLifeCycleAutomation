@@ -24,8 +24,8 @@ param()
 $PackagesToDelete = Import-CSV -Path C:\Temp\PackagesToDelete.csv
 
 # Variables
-$script:dataSource = 'MyConfigMgrSQLServer' 
-$script:database = 'CM_ABC'
+$script:dataSource = if ($env:CM_SQL_SERVER) { $env:CM_SQL_SERVER } else { 'MyConfigMgrSQLServer' } # From Library\Resources.xml via Invoke-CMHousekeepingLifecycle.ps1 
+$script:database = if ($env:CM_SQL_DATABASE) { $env:CM_SQL_DATABASE } else { 'CM_ABC' }
 $PackageSource = "\\FileServer\PackageSource" # Package source share. This will be used to help identify content source locations that may be used by other content in ConfigMgr.
 
 

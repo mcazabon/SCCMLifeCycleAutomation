@@ -1,0 +1,30 @@
+<!--
+  Copy this file to Resources.xml (which is git-ignored) and fill in your own values.
+  The environment is chosen by the attribute on each node (dev="", uat="", prod="").
+  site1 is the ConfigMgr site (SMS Provider server, site code and site database); reportingsql is the
+  SCCM Lifecycle Automation reporting database. Add one site1/reportingsql pair per environment.
+  Without a reportingsql node, ConfigMgrHousekeeping on the site's SQL server is used.
+  reportingsql sqldbname may only be ConfigMgrHousekeeping (or left out): the deploy and
+  Reset-ToBaseline.sql scripts only manage that database, so any other name is refused.
+-->
+<sites>
+  <site1
+    uat=""
+    adaptivasqldbname="NA"
+    sccmsqldbname="SCCM_DB_NAME"
+    sqlserver="SITESQL\INSTANCE"
+    site="XXX"
+    sccmserver="sccm-server.example.com"></site1>
+  <reportingsql
+    uat=""
+    sqlserver="REPORTINGSQL\INSTANCE"
+    sqldbname="ConfigMgrHousekeeping"></reportingsql>
+  <spdwsql
+    spdwsql=""
+    sqlserver="SPDWSQL\INSTANCE"
+    sqldbname="SPDW_STAGING_DB"></spdwsql>
+  <monitoringsql
+    monsql=""
+    sqlserver="MONSQL\INSTANCE"
+    sqldbname="MONITORING_DB"></monitoringsql>
+</sites>

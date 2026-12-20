@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Dashboard{% endblock %} · SCCM Lifecycle Automation</title>
+  <title>{% block title %}Dashboard{% endblock %} · {{ current_env }} · SCCM Lifecycle Automation</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='site.css') }}">
   <link rel="stylesheet" href="{{ url_for('main.branding', filename='theme.css') }}">
   <script src="{{ url_for('static', filename='branding.js') }}" defer></script>
@@ -17,6 +17,7 @@
     </span>
     <a href="{{ url_for('main.dashboard') }}">SCCM Lifecycle Automation</a>
     <span class="subtitle">Discovery → Archive → Deletion</span>
+    <span class="env-badge env-{{ current_env | lower }}" title="Reporting environment">{{ current_env_label }}</span>
   </div>
   {% set ep = request.endpoint or '' %}
   <nav>
@@ -29,15 +30,31 @@
     <a href="{{ url_for('main.deletion') }}" class="{{ 'active' if ep == 'main.deletion' }}">Deletion</a>
     <a href="{{ url_for('main.testing') }}" class="{{ 'active' if ep == 'main.testing' }}">Testing</a>
   </nav>
+  <div class="env-switch" role="group" aria-label="Environment">
+    {% for e in environments %}
+      {% if e.active %}
+        <span class="env-option env-{{ e.name | lower }} active" aria-current="true" title="{{ e.label }}">{{ e.name }}</span>
+      {% elif e.configured %}
+        <a class="env-option env-{{ e.name | lower }}" href="{{ e.url }}" title="Show {{ e.label }}">{{ e.name }}</a>
+      {% else %}
+        <span class="env-option disabled" title="{{ e.name }} is not configured (HK_DB_CONN_{{ e.name }})">{{ e.name }}</span>
+      {% endif %}
+    {% endfor %}
+  </div>
   <div class="user" title="Recorded as Actor for lifecycle changes">{{ current_actor }}</div>
 </header>
+
+{% if env_notice %}
+<div class="banner" role="status">{{ env_notice }}</div>
+{% endif %}
 
 {% if data_issues %}
 <div class="banner banner-bad" role="alert">
   {% if db_down %}
     <strong>Housekeeping database unavailable.</strong>
-    The site cannot reach the ConfigMgrHousekeeping database, so figures below are empty.
-    Check <code>HK_DB_CONN</code>, SQL Server availability and your Windows permissions, then reload.
+    The site cannot reach the {{ current_env_label }} ConfigMgrHousekeeping database, so figures below are empty.
+    Check <code>HK_DB_CONN_{{ current_env }}</code> (or <code>HK_DB_CONN</code> for the default environment),
+    SQL Server availability and your Windows permissions, then reload.
   {% else %}
     <strong>Some reporting data is not available yet.</strong>
     The database is reachable but one or more <code>hk</code> views could not be read
@@ -52,7 +69,7 @@
 <main>
   {% if ep in ('main.dashboard', 'main.work_queue', 'main.discovery', 'main.rule_detail', 'main.objects',
                'main.object_detail', 'main.archive', 'main.deletion_plan', 'main.deletion', 'main.testing') %}
-    {% set args = request.args.to_dict() %}
+    {% set args = request.args.to_dict() %}{% set _ = args.pop('table', none) %}
     <div class="page-exports" role="group" aria-label="Export report">
       {% if request.args.get('format') == 'print' %}
         <p>Use your browser’s Print command (<kbd>Ctrl</kbd>+<kbd>P</kbd>) and select <strong>Save as PDF</strong>.</p>
@@ -63,7 +80,7 @@
           {% if ep == 'main.archive' %}
             <a class="btn btn-secondary" href="{{ url_for('main.archive_export') }}">Export CSV</a>
           {% elif ep == 'main.deletion_plan' %}
-            <a class="btn btn-secondary" href="{{ url_for('main.deletion_plan_export') }}">Export CSV</a>
+            <a class="btn btn-secondary" href="{{ url_for('main.deletion_plan_export', **dict(args, format=none)) }}">Export CSV</a>
           {% else %}
             <a class="btn btn-secondary" href="?{{ dict(args, format='csv') | urlencode }}">Export CSV</a>
           {% endif %}

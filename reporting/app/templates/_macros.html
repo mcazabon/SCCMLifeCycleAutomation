@@ -31,19 +31,63 @@
 {% endif %}
 {%- endmacro %}
 
-{% macro object_table(rows, show_stage=true, sort_link=none) -%}
+{# Choice filter rendered as a menu of links so picking a value applies it straight away
+   (the CSP blocks scripts, so a <select> cannot submit itself). The caller renders the option <li> links. #}
+{% macro filter_menu(label, current, clear_url) -%}
+<details class="filter-menu">
+  <summary aria-label="Filter {{ label }}: {{ current or 'All' }}"><span class="filter-menu-value{{ ' is-set' if current }}">{{ current or 'All' }}</span></summary>
+  <ul>
+    <li><a href="{{ clear_url }}"{% if not current %} aria-current="true"{% endif %}>All</a></li>
+    {{ caller() }}
+  </ul>
+</details>
+{%- endmacro %}
+
+{# Paged object list (Objects page and Rule detail). Sorting and the column filters run in SQL; ``args`` is the
+   current query state for sort and page links and ``form`` the id of the GET form the filter inputs submit. #}
+{% macro object_table(rows, query=none, endpoint=none, args=none, form=none, types=(), show_stage=true) -%}
+{% set columns = [('name', 'Name', 'f_name'), ('type', 'Type', 'type'), ('id', 'Object ID', 'f_id'), ('site', 'Site', 'f_site')]
+   + ([('stage', 'Stage', 'stage')] if show_stage else [])
+   + [('size', 'Size', 'f_size'), ('findings', 'Findings', 'f_findings'), ('rules', 'Rules', 'f_rules'), ('changed', 'Stage changed', 'f_changed')] %}
+{% if query and query.column_conditions()[1] %}<p class="flash flash-error small" role="status">Ignored filter for {{ query.column_conditions()[1] | join(', ') }}: use a number such as <code>&gt;0</code> or <code>&lt;=1GB</code>, or a date such as <code>2026-12</code> or <code>&gt;=2026-12-01</code>.</p>{% endif %}
 <div class="table-wrap">
-<table class="data">
+<table class="data sortable" aria-label="Objects">
   <thead><tr>
-    {% for key, label in [('name','Name'), ('type','Type'), ('id','Object ID'), ('site','Site')] %}
-      <th>{% if sort_link %}{{ sort_link(key, label) }}{% else %}{{ label }}{% endif %}</th>
+    {% for key, label, field in columns %}
+      {% set active = query and query.sort == key %}
+      <th{% if key in ('size', 'findings') %} class="num"{% endif %}{% if active %} aria-sort="{{ 'ascending' if query.direction == 'asc' else 'descending' }}"{% endif %}>
+      {%- if endpoint and query -%}
+        {% set next_dir = 'asc' if (active and query.direction == 'desc') or (not active and key in ('name','type','id','site','stage','rules')) else 'desc' %}
+        <a class="sort{{ ' active' if active }}" href="{{ url_for(endpoint, **dict(args, sort=key, dir=next_dir, page=1)) }}">{{ label }}{% if active %}<span aria-hidden="true">{{ ' ▲' if query.direction == 'asc' else ' ▼' }}</span>{% endif %}</a>
+      {%- else %}{{ label }}{% endif -%}
+      </th>
     {% endfor %}
-    {% if show_stage %}<th>{% if sort_link %}{{ sort_link('stage', 'Stage') }}{% else %}Stage{% endif %}</th>{% endif %}
-    <th class="num">{% if sort_link %}{{ sort_link('size', 'Size') }}{% else %}Size{% endif %}</th>
-    <th class="num">{% if sort_link %}{{ sort_link('findings', 'Findings') }}{% else %}Findings{% endif %}</th>
-    <th>Rules</th>
-    <th>{% if sort_link %}{{ sort_link('changed', 'Stage changed') }}{% else %}Stage changed{% endif %}</th>
-  </tr></thead>
+  </tr>
+  {% if form and query %}
+  <tr class="filter-row">
+    {% for key, label, field in columns %}
+    <th>
+      {% if field == 'type' %}
+        {% call filter_menu(label, query.object_type, url_for(endpoint, **dict(args, type=none, page=1))) %}
+          {% for t in (types | list) + ([query.object_type] if query.object_type and query.object_type not in types else []) %}
+          <li><a href="{{ url_for(endpoint, **dict(args, type=t, page=1)) }}"{% if query.object_type == t %} aria-current="true"{% endif %}>{{ t }}</a></li>
+          {% endfor %}
+        {% endcall %}
+      {% elif field == 'stage' %}
+        {% call filter_menu(label, query.stage | stage_label if query.stage else none, url_for(endpoint, **dict(args, stage=none, page=1))) %}
+          {% for s in all_stages %}
+          <li><a href="{{ url_for(endpoint, **dict(args, stage=s, page=1)) }}"{% if query.stage == s %} aria-current="true"{% endif %}>{{ s | stage_label }}</a></li>
+          {% endfor %}
+        {% endcall %}
+      {% else %}
+        <input type="search" name="{{ field }}" value="{{ query.columns.get(key, '') }}" form="{{ form }}" aria-label="Filter {{ label }}" maxlength="200"
+               placeholder="{{ 'e.g. >1GB' if key == 'size' else 'e.g. >0' if key == 'findings' else 'e.g. >=2026-12-01' if key == 'changed' else 'Contains…' }}">
+      {% endif %}
+    </th>
+    {% endfor %}
+  </tr>
+  {% endif %}
+  </thead>
   <tbody>
   {% for o in rows %}
     <tr>
@@ -58,9 +102,96 @@
       <td class="nowrap">{{ o.StageChangedUtc | dt }}</td>
     </tr>
   {% else %}
-    <tr><td colspan="9" class="empty">No objects match.</td></tr>
+    <tr><td colspan="{{ columns | length }}" class="empty">No objects match.</td></tr>
   {% endfor %}
   </tbody>
 </table>
 </div>
 {%- endmacro %}
+
+{# ------------------------------------------------------------------ report grids
+   Sortable, filterable tables built by app/tables.py. Sorting and filtering are server-side
+   (the CSP blocks scripts). Import with context: {% from "_macros.html" import grid with context %} #}
+{% macro grid_cell(c, row, anchors) -%}
+{% set v = row.get(c.key) %}
+{%- if c.fmt == 'stage' %}{{ stage_badge(v) if v else '—' }}
+{%- elif c.fmt == 'status' %}{{ status_badge(v) }}
+{%- elif c.fmt == 'bytes' %}{{ v | bytes }}
+{%- elif c.fmt == 'num' %}{{ v | num }}
+{%- elif c.fmt == 'failcount' %}<span class="{{ 'bad-text' if v }}">{{ v | num }}</span>
+{%- elif c.fmt == 'dt' %}{{ v | dt }}
+{%- elif c.fmt == 'duration' %}{{ v | duration }}
+{%- elif c.fmt == 'notes' %}{% if v %}<details{% if request.args.get('format') == 'print' %} open{% endif %}><summary>View notes</summary><div class="queue-notes">{{ v }}</div></details>{% else %}—{% endif %}
+{%- elif c.fmt == 'longtext' %}<span class="queue-notes">{{ v or '—' }}</span>
+{%- elif c.fmt == 'object' %}<a href="{{ url_for('main.object_detail', key=row.ObjectKey) }}">{{ v or '(unnamed)' }}</a>{{ protected_badge(row) }}
+{%- elif c.fmt == 'objectkey' %}<a href="{{ url_for('main.object_detail', key=v) }}">{{ v }}</a>
+{%- elif c.fmt == 'rule' %}<a href="{{ url_for('main.rule_detail', rule_id=row.RuleId) }}">{{ v }}</a>
+{%- elif c.fmt == 'runref' %}{% if v in anchors %}<a href="#run-{{ v }}">{{ v }}</a>{% else %}{{ v if v is not none else '—' }}{% endif %}
+{%- elif c.fmt == 'stagecount' %}<a href="{{ url_for('main.objects', stage=row.LifecycleStage, type=row.ObjectType) }}">{{ v | num }}</a>
+{%- elif c.fmt == 'testbar' %}{% set total = (row.Passed or 0) + (row.Failed or 0) + (row.Skipped or 0) %}{{ hbar(row.Passed or 0, total, 'pass' if not row.Failed else 'fail') }}
+{%- else %}{{ v if v is not none and v != '' else '—' }}
+{%- endif %}
+{%- endmacro %}
+
+{% macro grid_cell_class(c) -%}
+{{ 'num' if c.numeric }} {{ 'mono' if c.fmt in ('mono', 'runref') }} {{ 'mono small' if c.fmt == 'path' }}
+{{- ' nowrap' if c.fmt == 'dt' }}{{ ' notes' if c.fmt in ('notes', 'longtext') }}{{ ' bar-cell' if c.fmt == 'testbar' }}
+{%- endmacro %}
+
+{% macro grid(t, anchors=()) %}
+{% set form_id = 'filter-' ~ t.spec.name %}
+<div class="grid" id="grid-{{ t.spec.name }}">
+<div class="grid-tools">
+  <form id="{{ form_id }}" class="table-filters" method="get" action="{{ t.form_action }}">
+    {% for k, v in t.hidden %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+    <button type="submit" class="btn btn-secondary">Apply filters</button>
+    {% if t.filtered %}<a class="btn btn-secondary" href="{{ t.clear_url }}">Clear filters</a>{% endif %}
+  </form>
+  <span class="grid-exports" role="group" aria-label="Export {{ t.spec.title }}">
+    {% if not data_issues %}<a class="btn btn-secondary" href="{{ t.csv_url }}">Export CSV</a>{% endif %}
+    <a class="btn btn-secondary" href="{{ t.print_url }}">Print / Save as PDF</a>
+  </span>
+</div>
+<p class="muted small grid-status">Showing {{ t.rows | length | num }} of {{ t.total | num }}{% if t.filter_summary() %} · Filtered: {{ t.filter_summary() }}{% endif %}
+  · Sorted by {{ t.spec.column(t.sort).label }} ({{ 'ascending' if t.direction == 'asc' else 'descending' }})</p>
+{% if t.invalid %}<p class="flash flash-error small" role="status">Ignored filter for {{ t.invalid | join(', ') }}: use a number such as <code>5</code>, <code>&gt;0</code> or <code>&lt;=1GB</code>.</p>{% endif %}
+<div class="table-wrap">
+  <table class="data sortable" aria-label="{{ t.spec.title }}">
+    <thead>
+      <tr>
+        {% for h in t.headers %}
+        <th{% if h.column.numeric %} class="num"{% endif %}{% if h.active %} aria-sort="{{ 'ascending' if h.direction == 'asc' else 'descending' }}"{% endif %}>
+          {%- if h.url %}<a class="sort{{ ' active' if h.active }}" href="{{ h.url }}">{{ h.column.label }}{% if h.active %}<span aria-hidden="true">{{ ' ▲' if h.direction == 'asc' else ' ▼' }}</span>{% endif %}</a>
+          {%- else %}{{ h.column.label }}{% endif -%}
+        </th>
+        {% endfor %}
+      </tr>
+      <tr class="filter-row">
+        {% for h in t.headers %}{% set c = h.column %}{% set field = t.spec.prefix ~ '_' ~ c.key %}
+        <th>
+          {% if not c.filterable %}
+          {% elif c.kind == 'choice' %}
+          {% set current = t.filters.get(c.key) %}
+          {% call filter_menu(c.label, c.labels.get(current, current) if current else none, t.choice_clear[c.key]) %}
+            {% for o in t.choice_links[c.key] %}<li><a href="{{ o.url }}"{% if o.selected %} aria-current="true"{% endif %}>{{ o.label }}</a></li>{% endfor %}
+          {% endcall %}
+          {% else %}
+          <input type="search" name="{{ field }}" value="{{ t.filters.get(c.key, '') }}" form="{{ form_id }}" aria-label="Filter {{ c.label }}" placeholder="{{ c.placeholder }}" maxlength="200">
+          {% endif %}
+        </th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in t.rows %}
+      <tr{% if t.row_id(row) %} id="{{ t.row_id(row) }}"{% endif %}{% if t.row_class(row) %} class="{{ t.row_class(row) }}"{% endif %}{% if t.review(row) %} data-review{% endif %}>
+        {% for h in t.headers %}{% set cls = grid_cell_class(h.column) | trim %}<td{% if cls %} class="{{ cls }}"{% endif %}>{{ grid_cell(h.column, row, anchors) }}</td>{% endfor %}
+      </tr>
+      {% else %}
+      <tr><td colspan="{{ t.headers | length }}" class="empty">{{ 'No rows match the filters.' if t.filtered else t.spec.empty }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+</div>
+{% endmacro %}

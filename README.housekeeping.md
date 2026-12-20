@@ -11,16 +11,24 @@ Run these commands from the repository root in Windows PowerShell 5.1. The
 so you can review results before continuing. Discovery and archival require
 the [reporting database and collector](reporting/database/CONTRACT.md#deploy--run),
 ODBC Driver 18, and an account with reporting write access and ConfigMgr SQL read access.
-Set both connection strings in the same PowerShell session that runs the lifecycle
-script. The reporting site's launcher default does not carry over to another session.
+Connections come from [Library\Resources.xml](Library/Resources.sample.xml): copy
+`Resources.sample.xml` to `Resources.xml` (git-ignored) and fill in the ConfigMgr site node
+(`site`, `sccmserver`, `sqlserver`, `sccmsqldbname`) and optional `reportingsql` node for each
+environment (`dev=""`, `uat=""`, `prod=""`). Pick one with `-Environment` (default `UAT`).
+`reportingsql` sets the reporting server only; its `sqldbname`, if given, must be
+`ConfigMgrHousekeeping`, the database the deploy and reset scripts manage.
+`HK_DB_CONN` and `CM_DB_CONN`, when set in the session, take precedence. For `-Stage Delete`,
+the runner also passes the ConfigMgr SQL server and database to the content-source scripts
+(`CM_SQL_SERVER`, `CM_SQL_DATABASE`), replacing their placeholder values.
 
 To determine the CAS SQL settings, use [Get-CMCasSqlSettings.ps1](Get-CMCasSqlSettings.ps1).
-It looks up the source endpoint from the latest successful run using `HK_DB_CONN`,
+It looks up the source endpoint from the latest successful run using `HK_DB_CONN`
+(or, when that is not set, from the `-Environment` site in `Resources.xml`),
 then verifies the CAS identity and SQL connection with Windows authentication.
 It only reads the databases and does not change environment variables:
 
 ```powershell
-# Set HK_DB_CONN to your reporting database first.
+# Uses HK_DB_CONN if set, otherwise the UAT site in Library\Resources.xml.
 $cas = .\Get-CMCasSqlSettings.ps1 -SiteCode CAS
 $cas | Format-List
 $env:CM_DB_CONN = $cas.CM_DB_CONN
@@ -36,12 +44,12 @@ pass `-Database`. The CAS SQL certificate must be trusted by Windows.
 py -3.11 -m venv .\reporting\.venv
 & .\reporting\.venv\Scripts\python.exe -m pip install -r .\reporting\collector\requirements.txt
 
-# Replace the example servers, ConfigMgr database, and site code.
-$env:HK_DB_CONN = 'Driver={ODBC Driver 18 for SQL Server};Server=reporting-sql.example;Database=ConfigMgrHousekeeping;Trusted_Connection=yes;'
-$env:CM_DB_CONN = 'Driver={ODBC Driver 18 for SQL Server};Server=configmgr-sql.example;Database=CM_XYZ;Trusted_Connection=yes;ApplicationIntent=ReadOnly;'
-$env:HK_SITE_CODE = 'XYZ'
+# Without Resources.xml, set the connections instead (replace the example values):
+# $env:HK_DB_CONN = 'Driver={ODBC Driver 18 for SQL Server};Server=reporting-sql.example;Database=ConfigMgrHousekeeping;Trusted_Connection=yes;'
+# $env:CM_DB_CONN = 'Driver={ODBC Driver 18 for SQL Server};Server=configmgr-sql.example;Database=CM_XYZ;Trusted_Connection=yes;ApplicationIntent=ReadOnly;'
+# $env:HK_SITE_CODE = 'XYZ'
 
-# 1. Discover candidates and record findings.
+# 1. Discover candidates and record findings (add -Environment PROD for another environment).
 .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Discover
 
 # 2. In the reporting site, choose Start review on each candidate you intend to archive.

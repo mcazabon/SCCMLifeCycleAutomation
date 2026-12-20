@@ -1,5 +1,6 @@
 import csv
 import io
+import re
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -38,17 +39,58 @@ def test_work_queue_shows_stage_activity_and_diagnostics(client, repo):
     assert not repo.transitions
 
 
+def _table(html, name):
+    return html.split(f'aria-label="{name}"')[1].split("</table>")[0]
+
+
 def test_work_queue_lists_process_runs_per_stage(client, repo):
     html = client.get("/work-queue").get_data(as_text=True)
-    section = lambda stage: html.split(f'id="stage-runs-{stage}"')[1].split("</details>")[0]
-    assert "Discovery scan (collector discover)" in section("Discovered")
-    assert "Review (collector archive --review-first)" in section("UnderReview")
-    assert "Metadata archive (collector archive)" in section("Archived")
-    assert "Deletion reconciliation (collector discover)" in section("Deleted")
-    assert "Exclusions and restores are manual site actions" in section("Excluded")
-    assert 'href="#run-2"' in section("Deleted")
+    runs = _table(html, "Stage process runs")
+    for process in ("Discovery scan (collector discover)", "Review (collector archive --review-first)",
+                    "Metadata archive (collector archive)", "Deletion reconciliation (collector discover)"):
+        assert process in runs
+    assert "exclusions and restores are manual site actions" in html
+    assert 'href="#run-2"' in runs
     archive_issues = html.split('id="archive-exceptions"')[1]
     assert "refusing to archive" in archive_issues
+
+
+def test_work_queue_tables_filter_and_sort_server_side(client):
+    html = client.get("/work-queue?sr_Stage=Archived&sr_ProcessName=METADATA&cr_sort=RunId&cr_dir=asc"
+                      ).get_data(as_text=True)
+    runs = _table(html, "Stage process runs")
+    assert "Metadata archive (collector archive)" in runs
+    assert "Discovery scan" not in runs and "Review (collector" not in runs
+    assert 'aria-current="true">Archived</a>' in runs and 'value="METADATA"' in runs
+    assert "Filtered: Stage = Archived; Process contains METADATA" in html
+    collection = _table(html, "Collection runs")
+    ids = [int(x) for x in re.findall(r'id="run-(\d+)"', collection)]
+    assert ids == sorted(ids) and len(ids) > 1
+    assert 'aria-sort="ascending"' in collection
+    # The collection-runs filter form keeps the stage-runs state, and vice versa.
+    assert '<input type="hidden" name="sr_Stage" value="Archived">' in html.split('id="filter-collection-runs"')[1]
+    assert 'name="cr_sort" value="RunId"' in html.split('id="filter-stage-runs"')[1].split("</form>")[0]
+
+
+def test_work_queue_table_filter_with_no_match_and_bad_sort(client):
+    html = client.get("/work-queue?sr_Actor=nobody-like-this&sr_sort=Bogus&sr_dir=sideways").get_data(as_text=True)
+    assert "No rows match the filters." in _table(html, "Stage process runs")
+    assert "Sorted by Started (UTC) (descending)" in html
+
+
+def test_work_queue_table_exports_respect_filters(client):
+    rows = _csv(client, "/work-queue?format=csv&table=stage-runs&sr_Stage=Deleted")
+    assert rows and {r["Stage"] for r in rows} == {"Deleted"}
+    rows = _csv(client, "/work-queue?format=csv&table=collection-runs&cr_sort=RunId&cr_dir=asc")
+    assert [int(r["RunId"]) for r in rows] == sorted(int(r["RunId"]) for r in rows)
+    rows = _csv(client, "/work-queue?format=csv&table=stage-summary&ss_ObjectType=Package")
+    assert rows and {r["ObjectType"] for r in rows} == {"Package"}
+    page = client.get("/work-queue?format=print&table=collection-runs&cr_Status=Failed").get_data(as_text=True)
+    assert 'aria-label="Collection runs"' in page and 'aria-label="Stage process runs"' not in page
+    assert 'id="deletion-audits"' not in page and "Filtered: Status = Failed" in page
+    full = client.get("/work-queue").get_data(as_text=True)
+    assert 'href="/work-queue?format=csv&amp;table=stage-runs"' in full
+    assert 'href="/work-queue?format=print&amp;table=collection-runs"' in full
 
 
 def test_work_queue_stage_runs_unavailable(client, repo, monkeypatch):
@@ -109,7 +151,7 @@ def test_protected_objects_are_reported(client):
     detail = client.get("/objects/TaskSequence:CAS00041").get_data(as_text=True)
     assert "break-glass rebuild, owner EUC" in detail and "stage-protected" in detail
     queue = client.get("/work-queue").get_data(as_text=True).split('id="protected-objects"')[1]
-    assert "break-glass rebuild, owner EUC</td>" in queue and "BIOS Password Utility" in queue
+    assert "break-glass rebuild, owner EUC</span></td>" in queue and "BIOS Password Utility" in queue
     assert queue.count("Needs attention") == 0
 
 
@@ -211,6 +253,76 @@ def test_objects_page_sort_and_bad_input(client):
 def test_objects_pagination(client):
     html = client.get("/objects?size=2&page=2").get_data(as_text=True)
     assert "Page 2 of" in html
+
+
+def test_object_column_filters_are_parameterised():
+    q = ObjectQuery(columns={"name": "50%", "size": ">1GB", "findings": "0", "changed": "2026-12",
+                             "bogus": "x", "rules": "  "})
+    where, params = build_object_filter(q)
+    assert where == (" WHERE ObjectName LIKE ? AND SizeBytes > ? AND OpenFindingCount = ?"
+                     " AND StageChangedUtc >= ? AND StageChangedUtc < ?")
+    assert params == ["%50[%]%", 1024 ** 3, 0, datetime(2026, 12, 1), datetime(2027, 1, 1)]
+    assert ObjectQuery(columns={"size": "huge", "changed": "2026-13"}).column_conditions() == (
+        [], ["Size", "Stage changed"])
+    assert build_order_by(ObjectQuery(sort="rules", direction="asc")) == " ORDER BY RuleNames ASC, ObjectKey ASC"
+
+
+def test_objects_page_column_filters_and_sort(client):
+    html = client.get("/objects?f_size=%3E1GB&sort=size&dir=asc").get_data(as_text=True)
+    table = _table(html, "Objects")
+    assert table.index("RETIRED_Old Office Package") < table.index("HP EliteBook 840 G3 Drivers")
+    assert "Fabrikam Agent 2019<" not in table and "Contoso Viewer" not in table
+    assert 'aria-sort="ascending"' in table and 'name="f_size" value="&gt;1GB"' in table
+    assert "f_size=%3E1GB" in table.split("<thead>")[1].split("</tr>")[0]  # sort links keep the filter
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    html = client.get(f"/objects?f_changed={today}&f_name=windows&type=TaskSequence").get_data(as_text=True)
+    table = _table(html, "Objects")
+    assert "Windows 11 Bare Metal" in table and "BIOS Password Utility" not in table
+    html = client.get("/objects?f_size=huge").get_data(as_text=True)
+    assert "Ignored filter for Size" in html and "Contoso Viewer" in html
+
+
+def test_choice_filters_are_links_that_apply_immediately(client):
+    # Scripts are blocked, so picking a Type/Stage must be a link carrying the rest of the state.
+    html = client.get("/objects?f_name=windows&sort=size&dir=asc").get_data(as_text=True)
+    filter_row = _table(html, "Objects").split('class="filter-row"')[1]
+    link = re.search(r'href="([^"]*type=TaskSequence[^"]*)"', filter_row).group(1).replace("&amp;", "&")
+    assert "f_name=windows" in link and "sort=size" in link
+    html = client.get(link).get_data(as_text=True)
+    table = _table(html, "Objects")
+    assert "Windows 11 Bare Metal" in table and "BIOS Password Utility" not in table and "Contoso Viewer" not in table
+    # The text-filter form keeps the chosen type when submitted.
+    assert '<input type="hidden" name="type" value="TaskSequence">' in html
+    html = client.get("/work-queue?sr_ProcessName=METADATA").get_data(as_text=True)
+    runs = _table(html, "Stage process runs").split('class="filter-row"')[1]
+    stage_link = re.search(r'href="([^"]*sr_Stage=Archived[^"]*)"', runs).group(1)
+    assert "sr_ProcessName=METADATA" in stage_link and stage_link.endswith("#grid-stage-runs")
+
+
+def test_rule_detail_objects_sort_and_filter(client):
+    html = client.get("/discovery/rules/1?f_name=nothing-matches").get_data(as_text=True)
+    assert "No objects match." in html
+    size_link = re.search(r'href="(/discovery/rules/1\?[^"]*sort=size[^"]*)"', html).group(1)
+    assert "f_name=nothing-matches" in size_link and "dir=desc" in size_link
+    page = client.get("/deletion-plan?dp_DueStatus=Overdue").get_data(as_text=True)
+    assert 'href="/deletion-plan/export.csv?dp_DueStatus=Overdue"' in page
+
+
+def test_report_tables_filter_sort_and_export_on_every_tab(client):
+    rules = _table(client.get("/discovery?ru_Enabled=No").get_data(as_text=True), "Discovery rules")
+    assert "Collections with 0 members" in rules and "Retired Applications" not in rules
+    tests = _table(client.get("/testing?te_Failed=%3E0").get_data(as_text=True), "PowerShell script tests")
+    assert "Delete-CMPackagesAndContentSource.ps1" in tests and "Delete-CMApplications" not in tests
+    html = client.get("/archive?apackage_SizeBytes=%3E1GB").get_data(as_text=True)
+    assert "RETIRED_Old Office Package" in html and "Filtered: Size &gt;1GB" in html
+    deleted = _table(client.get("/deletion?dl_sort=ObjectName&dl_dir=desc").get_data(as_text=True), "Deletion log")
+    assert deleted.index("Windows 7 Capture") < deleted.index("HP EliteBook 840 G3 Drivers")
+    rows = _csv(client, "/testing?format=csv&table=script-tests&te_Failed=0")
+    assert [r["ScriptName"] for r in rows] == ["Delete-CMApplicationsAndContentSource.ps1"]
+    page = client.get("/discovery?format=print&table=rules&ru_Enabled=Yes").get_data(as_text=True)
+    assert 'aria-label="Discovery rules"' in page and 'aria-label="Collection runs"' not in page
+    assert "Collections with 0 members" not in page
+    assert client.get("/deletion?format=print&table=nope").status_code == 200
 
 
 # ------------------------------------------------------- lifecycle actions
@@ -483,3 +595,101 @@ def test_refuses_configmgr_site_database():
     with pytest.raises(UnsafeConnectionString):
         check_connection_string("Server=x;Initial Catalog = {CM_DEP}")
     assert check_connection_string("Server=x;Database=ConfigMgrHousekeeping")
+
+
+# ---------------------------------------------------------------- environments
+
+def _two_env_client():
+    from app import create_app
+    from app.demo import DemoRepository
+
+    uat, prod = DemoRepository(), DemoRepository()
+    prod.objects_data[0]["ObjectName"] = "Only In Prod"
+    app = create_app({"TESTING": True, "SECRET_KEY": "test-secret", "HK_ENV_SITES": {"UAT": "CAS", "PROD": "PR1"}},
+                     repositories={"UAT": uat, "PROD": prod})
+    return app.test_client()
+
+
+def test_environment_selector_filters_every_tab_and_is_remembered():
+    client = _two_env_client()
+    html = client.get("/objects?size=500").get_data(as_text=True)
+    assert "UAT (CAS)" in html and "Only In Prod" not in html
+    assert 'title="DEV is not configured (HK_DB_CONN_DEV)"' in html
+    html = client.get("/objects?env=prod&size=500").get_data(as_text=True)
+    assert "PROD (PR1)" in html and "Only In Prod" in html
+    for url in PAGES:
+        page = client.get(url)
+        assert page.status_code == 200 and "PROD (PR1)" in page.get_data(as_text=True), url
+    assert "Only In Prod" in client.get("/objects?format=csv&size=500").get_data(as_text=True)
+    export = client.get("/deletion-plan/export.csv")
+    assert 'filename="prod-deletion-plan-' in export.headers["Content-Disposition"]
+    assert client.get("/health").get_json()["environment"] == "PROD"
+    assert "Only In Prod" not in client.get("/objects?env=UAT&size=500").get_data(as_text=True)
+
+
+def test_unconfigured_environment_is_refused_with_a_notice():
+    client = _two_env_client()
+    html = client.get("/?env=DEV").get_data(as_text=True)
+    assert "DEV is not configured on this site; showing UAT." in html
+    assert client.get("/health").get_json()["environment"] == "UAT"
+
+
+def test_environment_switch_from_object_detail_goes_to_the_object_list():
+    client = _two_env_client()
+    html = client.get("/objects/Package:CAS00012").get_data(as_text=True)
+    assert 'href="/objects?env=PROD"' in html
+
+
+def test_non_default_environment_is_read_only():
+    client = _two_env_client()
+    key = "Application:ScopeId_1/Application_11"
+    token = csrf_from(client, f"/objects/{key}")
+    html = client.get(f"/objects/{key}?env=PROD").get_data(as_text=True)
+    assert "PROD (PR1) is read-only on this site" in html and 'name="action"' not in html
+    resp = client.post("/actions/transition", data={"csrf_token": token, "key": key, "action": "review"})
+    assert resp.status_code == 303
+    assert "Change rejected: PROD is read-only" in client.get(resp.headers["Location"]).get_data(as_text=True)
+    repos = client.application.extensions["hk_repos"]
+    assert not repos["PROD"].transitions and not repos["UAT"].transitions
+
+
+def test_load_environments_maps_default_connection_to_uat_cas(tmp_path):
+    from app.config import load_environments
+
+    no_xml = str(tmp_path / "missing.xml")
+    default, conns, sites = load_environments({"HK_DB_CONN": "Driver=x;Database=ConfigMgrHousekeeping",
+                                               "HK_DB_CONN_PROD": "Driver=x;Server=P;Database=ConfigMgrHousekeeping",
+                                               "HK_RESOURCES_XML": no_xml})
+    assert default == "UAT" and set(conns) == {"UAT", "PROD"}
+    assert conns["UAT"].endswith("ConfigMgrHousekeeping") and sites["UAT"] == "CAS"
+    with pytest.raises(UnsafeConnectionString):
+        load_environments({"HK_DB_CONN_DEV": "Driver=x;Database=CM_DEV", "HK_RESOURCES_XML": no_xml})
+    with pytest.raises(UnsafeConnectionString, match="Reset-ToBaseline.sql"):
+        load_environments({"HK_DB_CONN_PROD": "Driver=x;Database=HousekeepingProd", "HK_RESOURCES_XML": no_xml})
+    with pytest.raises(ValueError):
+        load_environments({"HK_DEFAULT_ENV": "QA"})
+
+
+def test_load_environments_falls_back_to_resources_xml(tmp_path):
+    from app.config import load_environments
+
+    xml = tmp_path / "Resources.xml"
+    xml.write_text(
+        '<sites>'
+        '<site1 uat="" sccmsqldbname="SCCM" sqlserver="UATSQL\\I" site="cas" sccmserver="uat.example"/>'
+        '<site1 prod="" sccmsqldbname="CM_PR1" sqlserver="PRODSQL" site="PR1" sccmserver="prod.example"/>'
+        '<reportingsql prod="" sqlserver="PRODREP\\I" sqldbname="ConfigMgrHousekeeping"/>'
+        '<spdwsql spdwsql="" sqlserver="X" sqldbname="Y"/>'
+        '</sites>', encoding="utf-8")
+    default, conns, sites = load_environments({"HK_RESOURCES_XML": str(xml),
+                                               "HK_DB_CONN_UAT": "Driver=x;Server=Override"})
+    assert default == "UAT" and set(conns) == {"UAT", "PROD"}
+    assert conns["UAT"] == "Driver=x;Server=Override"
+    assert "Server=PRODREP\\I;Database=ConfigMgrHousekeeping;" in conns["PROD"]
+    assert sites == {"DEV": "", "UAT": "CAS", "PROD": "PR1"}
+    _, conns, _ = load_environments({"HK_RESOURCES_XML": str(xml)})
+    assert "Server=UATSQL\\I;Database=ConfigMgrHousekeeping;" in conns["UAT"]
+    xml.write_text(xml.read_text(encoding="utf-8").replace('sqldbname="ConfigMgrHousekeeping"',
+                                                           'sqldbname="HousekeepingProd"'), encoding="utf-8")
+    with pytest.raises(ValueError, match="'HousekeepingProd'; only ConfigMgrHousekeeping is supported"):
+        load_environments({"HK_RESOURCES_XML": str(xml), "HK_DEFAULT_ENV": "PROD"})

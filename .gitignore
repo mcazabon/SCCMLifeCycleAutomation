@@ -10,3 +10,4 @@ tests/.work/
 .env
 .env.*
 !.env.example
+Library/Resources.xml

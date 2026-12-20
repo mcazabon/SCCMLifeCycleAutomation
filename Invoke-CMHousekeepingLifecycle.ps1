@@ -10,10 +10,15 @@
     the reporting site (or to retry a failed rename). Prepare the existing deletion script from
     the matching Archive export, preview Delete, then use -Apply to run it.
     Run Reconcile to identify archived objects no longer present in ConfigMgr.
-    Before running a collector stage, set HK_DB_CONN and CM_DB_CONN in this session.
+    Connections come from HK_DB_CONN and CM_DB_CONN when they are set in this session;
+    otherwise from the -Environment (default UAT) nodes in Library\Resources.xml. For Delete,
+    Resources.xml also supplies CM_SQL_SERVER and CM_SQL_DATABASE to the content-source scripts.
 
 .EXAMPLE
     .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Discover
+
+.EXAMPLE
+    .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Discover -Environment PROD
 
 .EXAMPLE
     .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -ObjectKey 'Package:XYZ00001' -Actor "$env:USERDOMAIN\$env:USERNAME"
@@ -57,10 +62,29 @@ param(
     [string]$CollectionId,
 
     [ValidatePattern('\A[A-Za-z0-9]{8}\z')]
-    [string]$TaskSequenceId
+    [string]$TaskSequenceId,
+
+    [ValidateSet('DEV', 'UAT', 'PROD')]
+    [string]$Environment = 'UAT',
+
+    [string]$ResourcesPath = (Join-Path $PSScriptRoot 'Library\Resources.xml')
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Use-HKResourceSettings {
+    # Fills unset HK_DB_CONN, CM_DB_CONN, CM_SQL_SERVER, CM_SQL_DATABASE, HK_SITE_CODE and HK_SITE_SERVER
+    # from Library\Resources.xml. Returns the names it set so they can be cleared afterwards.
+    $reader = Join-Path $PSScriptRoot 'Library\Resources.ps1'
+    if (-not (Test-Path -LiteralPath $reader -PathType Leaf) -or -not (Test-Path -LiteralPath $ResourcesPath -PathType Leaf)) {
+        return @()
+    }
+    . $reader
+    $resource = Get-HKResource -Environment $Environment -Path $ResourcesPath
+    Write-Verbose "Using $Environment resources from '$ResourcesPath': site $($resource.SiteCode) on $($resource.SiteServer)."
+    @(Set-HKConnectionEnvironment -Resource $resource)
+    if ([string]::IsNullOrWhiteSpace($env:HK_ENVIRONMENT)) { $env:HK_ENVIRONMENT = $Environment; 'HK_ENVIRONMENT' }
+}
 
 if ($Stage -notin 'Archive', 'Retire' -and ($PSBoundParameters.ContainsKey('ObjectKey') -or $PSBoundParameters.ContainsKey('Actor'))) {
     throw '-ObjectKey and -Actor are only valid with -Stage Archive or Retire.'
@@ -98,12 +122,14 @@ if ($Stage -eq 'Delete') {
     }
 
     Write-Warning 'The deletion script uses its configured inputs. It does not check the reporting database for archival approval.'
+    $resourceVars = @(Use-HKResourceSettings)
     Push-Location
     try {
         & $scriptPath -WhatIf:$preview -Confirm:$false
     }
     finally {
         Pop-Location
+        foreach ($name in $resourceVars) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
     }
     return
 }
@@ -126,27 +152,33 @@ if ($Stage -eq 'Retire') {
 }
 
 if ($PSCmdlet.ShouldProcess($target, "Run $Stage")) {
-    $missingSettings = @('HK_DB_CONN', 'CM_DB_CONN' | Where-Object {
-        [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_))
-    })
-    if ($missingSettings.Count) {
-        throw "Set $($missingSettings -join ' and ') in this PowerShell session before running $Stage. HK_DB_CONN points to the reporting database; CM_DB_CONN points to the read-only ConfigMgr source."
-    }
-
-    if (-not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) {
-        throw "Python executable not found at '$PythonPath'. Set up reporting\.venv or pass -PythonPath."
-    }
-    $python = (Get-Item -LiteralPath $PythonPath).FullName
-    Push-Location -LiteralPath (Join-Path $PSScriptRoot 'reporting\collector')
+    $resourceVars = @(Use-HKResourceSettings)
     try {
-        & {
-            # Windows PowerShell can turn redirected native stderr into errors before the process exits.
-            $ErrorActionPreference = 'Continue'
-            & $python -m collector @collectorArgs
+        $missingSettings = @('HK_DB_CONN', 'CM_DB_CONN' | Where-Object {
+            [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_))
+        })
+        if ($missingSettings.Count) {
+            throw "Set $($missingSettings -join ' and ') in this PowerShell session, or create Library\Resources.xml, before running $Stage. HK_DB_CONN points to the reporting database; CM_DB_CONN points to the read-only ConfigMgr source."
         }
-        if ($LASTEXITCODE -ne 0) { throw "Collector $Stage failed (exit code $LASTEXITCODE). Review the collector output before continuing." }
+
+        if (-not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) {
+            throw "Python executable not found at '$PythonPath'. Set up reporting\.venv or pass -PythonPath."
+        }
+        $python = (Get-Item -LiteralPath $PythonPath).FullName
+        Push-Location -LiteralPath (Join-Path $PSScriptRoot 'reporting\collector')
+        try {
+            & {
+                # Windows PowerShell can turn redirected native stderr into errors before the process exits.
+                $ErrorActionPreference = 'Continue'
+                & $python -m collector @collectorArgs
+            }
+            if ($LASTEXITCODE -ne 0) { throw "Collector $Stage failed (exit code $LASTEXITCODE). Review the collector output before continuing." }
+        }
+        finally {
+            Pop-Location
+        }
     }
     finally {
-        Pop-Location
+        foreach ($name in $resourceVars) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
     }
 }

@@ -8,13 +8,16 @@ import os
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlencode
 
 from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify,
-                   redirect, render_template, request, send_from_directory, url_for)
+                   redirect, render_template, request, send_from_directory, session, url_for)
 
 from . import lifecycle as lc
-from .data import (DEFAULT_DIRECTION, DEFAULT_SORT, OBJECT_SORTS, DataUnavailable,
-                   ObjectQuery, TransitionError)
+from . import grids, tables
+from .config import ENVIRONMENTS
+from .data import (DEFAULT_DIRECTION, DEFAULT_SORT, OBJECT_FILTERS, OBJECT_SORTS, DataUnavailable,
+                   ObjectQuery, ReadOnlyRepository, TransitionError)
 
 bp = Blueprint("main", __name__)
 
@@ -23,11 +26,45 @@ PIE_TYPES = (("Collection", "Collections"), ("TaskSequence", "Task sequences"),
              ("Package", "Packages"), ("Application", "Applications"))
 NOTES_MAX = 1000
 WORK_QUEUE_LIMIT = 20
+WORK_QUEUE_RUN_LIMIT = 100
 DELETION_PLAN_DAYS = 30
 
 
+
+def repos() -> dict:
+    return current_app.extensions["hk_repos"]
+
+
+def current_env() -> str:
+    """Environment for this request: ``?env=`` (remembered in the session), then the session, then the default."""
+    if "hk_env" in g:
+        return g.hk_env
+    configured = repos()
+    requested = (request.args.get("env") or "").strip().upper()
+    if requested in configured:
+        session["env"] = requested
+        g.hk_env = requested
+        return requested
+    if requested:
+        g.env_notice = (f"{requested} is not configured on this site; showing {_fallback_env(configured)}."
+                        if requested in ENVIRONMENTS else f"Unknown environment '{requested[:10]}'.")
+    stored = session.get("env")
+    g.hk_env = stored if stored in configured else _fallback_env(configured)
+    return g.hk_env
+
+
+def _fallback_env(configured) -> str:
+    default = current_app.config.get("HK_DEFAULT_ENV")
+    return default if default in configured else next(iter(configured))
+
+
+def env_label(env: str) -> str:
+    site = current_app.config.get("HK_ENV_SITES", {}).get(env)
+    return f"{env} ({site})" if site else env
+
+
 def repo():
-    return current_app.extensions["hk_repo"]
+    return repos()[current_env()]
 
 
 def fetch(label: str, fn, *args, default=None, **kwargs):
@@ -47,6 +84,7 @@ def fetch(label: str, fn, *args, default=None, **kwargs):
 
 @bp.app_context_processor
 def inject_globals():
+    env = current_env() if request else None
     return {
         "data_issues": g.get("data_issues", []),
         "db_down": g.get("db_down", False),
@@ -54,7 +92,30 @@ def inject_globals():
         "pipeline": lc.PIPELINE,
         "all_stages": lc.STAGES,
         "current_actor": current_actor(),
+        "current_env": env,
+        "current_env_label": env_label(env) if env else "",
+        "env_notice": g.get("env_notice"),
+        "environments": _environment_links(env) if env else [],
     }
+
+
+# Detail pages for one object or rule may not exist in another environment.
+_ENV_SWITCH_TARGETS = {"main.object_detail": "main.objects", "main.rule_detail": "main.discovery"}
+
+
+def _environment_links(active: str) -> list[dict]:
+    endpoint = request.endpoint or "main.dashboard"
+    if endpoint in _ENV_SWITCH_TARGETS or request.method != "GET" or not endpoint.startswith("main."):
+        base, args = url_for(_ENV_SWITCH_TARGETS.get(endpoint, "main.dashboard")), {}
+    else:
+        base = request.path
+        args = {k: v for k, v in request.args.items() if k not in ("env", "page", "format", "table")}
+    links = []
+    for env in ENVIRONMENTS:
+        configured = env in repos()
+        links.append({"name": env, "label": env_label(env), "configured": configured, "active": env == active,
+                      "url": f"{base}?{urlencode(dict(args, env=env))}" if configured else None})
+    return links
 
 
 def current_actor() -> str:
@@ -235,6 +296,39 @@ def _group_by_type(rows):
     return groups
 
 
+# ------------------------------------------------------------------ report tables
+
+def _build_grids(*pairs, choices=None):
+    """Filter and sort each ``(spec, rows)`` from the request; unavailable rows (None) give None."""
+    specs = g.setdefault("grid_specs", {})
+    built = OrderedDict()
+    for spec, rows in pairs:
+        specs[spec.name] = spec
+        built[spec.name] = (tables.build(spec, rows, request.args, request.path, (choices or {}).get(spec.name))
+                            if rows is not None else None)
+    return built
+
+
+def _grid_export(page, title, built, anchors=()):
+    """Handle ``?format=csv`` (whole page or ``&table=``) and ``?format=print&table=``; else None.
+
+    Exports contain the rows as currently filtered and sorted on the page.
+    """
+    export_format = request.args.get("format")
+    name = request.args.get("table")
+    specs = g.get("grid_specs", {})
+    if export_format == "csv":
+        if name in built:
+            grid = built[name]
+            return _report_csv(f"{page}-{name}", {specs[name].title: grid.rows if grid else None})
+        return _report_csv(page, {specs[n].title: (v.rows if v else None) for n, v in built.items()})
+    if export_format == "print" and name in built:
+        grid = built[name]
+        return render_template("table_print.html", table=grid, spec=specs[name], page_title=title,
+                               anchors=anchors), 200 if grid is not None else 503
+    return None
+
+
 # ------------------------------------------------------------------ pages
 
 @bp.route("/")
@@ -265,32 +359,38 @@ def work_queue():
     r = repo()
     summary = fetch("lifecycle summary", r.lifecycle_summary)
     history = fetch("stage activity and deletion audits", r.stage_activity, WORK_QUEUE_LIMIT)
-    activity = None
+    transitions = audits = None
     if history is not None:
-        activity = {stage: [] for stage in lc.STAGES}
-        for event in history:
-            activity[event["ToStage"]].append(event)
-    runs = fetch("collection runs", r.run_history, WORK_QUEUE_LIMIT)
-    stage_run_rows = fetch("stage process runs", r.stage_runs, WORK_QUEUE_LIMIT)
-    stage_runs = None
+        transitions = [e for e in history if e.get("ToStage") != lc.DELETED]
+        audits = [e for e in history if e.get("ToStage") == lc.DELETED]
+    runs = fetch("collection runs", r.run_history, WORK_QUEUE_RUN_LIMIT)
+    stage_run_rows = fetch("stage process runs", r.stage_runs, WORK_QUEUE_RUN_LIMIT)
+    archive_issues = None
     if stage_run_rows is not None:
-        stage_runs = {stage: [] for stage in lc.STAGES}
-        for run in stage_run_rows:
-            stage_runs.setdefault(run["Stage"], []).append(run)
+        archive_issues = [s for s in stage_run_rows
+                          if s.get("Stage") == lc.ARCHIVED and s.get("Status") != "Succeeded"][:WORK_QUEUE_LIMIT]
     diagnostics = fetch("scan warnings", r.scan_diagnostics, WORK_QUEUE_LIMIT)
     exceptions = fetch("archive exceptions", r.archive_exceptions, WORK_QUEUE_LIMIT)
     protected = fetch("protected objects", r.objects,
                       ObjectQuery(protected=True, sort="stage", direction="asc", page_size=WORK_QUEUE_LIMIT))
-    if request.args.get("format") == "csv":
-        return _report_csv("work-queue", {
-            "Lifecycle summary": summary, "Stage activity and deletion audits": history, "Collection runs": runs,
-            "Stage process runs": stage_run_rows, "Scan warnings": diagnostics, "Archive exceptions": exceptions,
-            "Protected objects": protected.rows if protected else None,
-        })
+    protected_rows = None if protected is None else [
+        dict(o, ProtectionNote=o.get("ProtectionNote") or lc.PROTECTION_MARKER,
+             Attention="Needs attention" if o.get("LifecycleStage") in (lc.UNDER_REVIEW, lc.ARCHIVED) else "Protected")
+        for o in protected.rows]
+    tables_ = _build_grids(
+        (grids.STAGE_SUMMARY, summary), (grids.STAGE_RUNS, stage_run_rows), (grids.STAGE_TRANSITIONS, transitions),
+        (grids.COLLECTION_RUNS, runs), (grids.DELETION_AUDITS, audits), (grids.SCAN_WARNINGS, diagnostics),
+        (grids.ARCHIVE_EXCEPTIONS, exceptions), (grids.ARCHIVE_RUN_ISSUES, archive_issues),
+        (grids.PROTECTED_OBJECTS, protected_rows))
+    run_grid = tables_.get(grids.COLLECTION_RUNS.name)
+    anchors = {row.get("RunId") for row in run_grid.rows} if run_grid else set()
+    exported = _grid_export("work-queue", "Work Queue", tables_, anchors)
+    if exported is not None:
+        return exported
     return render_template(
         "work_queue.html", stages=summarise(summary)["stages"] if summary is not None else None,
-        activity=activity, runs=runs, stage_runs=stage_runs, diagnostics=diagnostics, exceptions=exceptions,
-        protected=protected, limit=WORK_QUEUE_LIMIT,
+        grids=tables_, anchors=anchors, protected=protected,
+        limit=WORK_QUEUE_LIMIT, run_limit=WORK_QUEUE_RUN_LIMIT,
     )
 
 
@@ -299,9 +399,12 @@ def discovery():
     r = repo()
     rules = fetch("discovery rules", r.rules, default=[])
     runs = fetch("run history", r.run_history, 50, default=[])
-    if request.args.get("format") == "csv":
-        return _report_csv("discovery", {"Rules": rules, "Run history": runs})
-    return render_template("discovery.html", rules=rules, runs=runs,
+    rule_rows = [dict(x, Enabled="Yes" if x.get("IsEnabled") else "No") for x in rules]
+    built = _build_grids((grids.RULES, rule_rows), (grids.COLLECTION_RUNS, runs))
+    exported = _grid_export("discovery", "Discovery", built)
+    if exported is not None:
+        return exported
+    return render_template("discovery.html", grids=built, rules=rules, runs=runs,
                            total_findings=sum(int(x.get("OpenFindingCount") or 0) for x in rules))
 
 
@@ -313,13 +416,29 @@ def rule_detail(rule_id):
         if g.get("data_issues"):
             return render_template("rule.html", rule=None, page=None), 503
         abort(404)
-    q = ObjectQuery(rule=rule.get("RuleName"), sort=request.args.get("sort", "name"),
+    q = ObjectQuery(rule=rule.get("RuleName"), stage=request.args.get("stage"), object_type=request.args.get("type"),
+                    columns=_column_filters(), sort=request.args.get("sort", "name"),
                     direction=request.args.get("dir", "asc"), page=request.args.get("page", 1),
                     page_size=current_app.config.get("HK_PAGE_SIZE", 50))
+    if q.stage and q.stage not in lc.STAGES:
+        q.stage = None
     page = fetch("objects", r.objects, q)
     if request.args.get("format") == "csv":
         return _report_csv("rule-objects", {"Objects": page.rows if page else None})
-    return render_template("rule.html", rule=rule, page=page, query=q)
+    types = fetch("object types", r.object_types, default=[])
+    return render_template("rule.html", rule=rule, page=page, query=q, types=types,
+                           base_args=_object_args(q, rule_id=rule.get("RuleId")))
+
+
+def _column_filters() -> dict:
+    return {key: request.args.get(f"f_{key}") for key in OBJECT_FILTERS}
+
+
+def _object_args(query: ObjectQuery, /, **extra) -> dict:
+    """Query state for the object table's sort and page links (empty values dropped)."""
+    args = dict(extra, stage=query.stage, type=query.object_type, sort=query.sort, dir=query.direction,
+                **{f"f_{k}": v for k, v in query.columns.items()})
+    return {k: v for k, v in args.items() if v not in (None, "")}
 
 
 def _query_from_args() -> ObjectQuery:
@@ -330,6 +449,7 @@ def _query_from_args() -> ObjectQuery:
         rule=a.get("rule"),
         search=a.get("q"),
         protected=a.get("protected", ""),
+        columns=_column_filters(),
         sort=a.get("sort", DEFAULT_SORT),
         direction=a.get("dir", DEFAULT_DIRECTION),
         page=a.get("page", 1),
@@ -350,7 +470,8 @@ def objects():
     rules = fetch("discovery rules", r.rules, default=[])
     rule_names = sorted({x.get("RuleName") for x in rules if x.get("RuleName")})
     return render_template("objects.html", page=page, query=q, types=types, rule_names=rule_names,
-                           sorts=OBJECT_SORTS)
+                           sorts=OBJECT_SORTS,
+                           base_args=_object_args(q, rule=q.rule, q=q.search, protected="1" if q.protected else None))
 
 
 @bp.route("/objects/<path:key>")
@@ -364,8 +485,10 @@ def object_detail(key):
     history = fetch("object history", r.object_history, key, default=[])
     if request.args.get("format") == "csv":
         return _report_csv("object-detail", {"Object": [obj], "History": history})
-    return render_template("object_detail.html", obj=obj, history=history,
-                           actions=lc.allowed_actions(obj.get("LifecycleStage"), bool(obj.get("IsProtected"))),
+    read_only = isinstance(r, ReadOnlyRepository)
+    actions = () if read_only else lc.allowed_actions(obj.get("LifecycleStage"), bool(obj.get("IsProtected")))
+    return render_template("object_detail.html", obj=obj, history=history, actions=actions, read_only=read_only,
+                           default_env=env_label(current_app.config["HK_DEFAULT_ENV"]),
                            script=lc.deletion_script_path(obj.get("ObjectType"), obj.get("RuleNames")))
 
 
@@ -409,7 +532,16 @@ def transition():
 @bp.route("/archive")
 def archive():
     rows = fetch("archived objects", repo().archived_objects, default=[])
-    return render_template("archive.html", groups=_group_by_type(rows), total=len(rows),
+    groups = _group_by_type(rows)
+    built = _build_grids(*((grids.archive_group(name), [dict(o, ArchivedUtc=o.get("LastArchivedUtc") or
+                                                              o.get("StageChangedUtc")) for o in grp["rows"]])
+                           for name, grp in groups.items()))
+    exported = _grid_export("archive", "Archive", built)
+    if exported is not None:
+        return exported
+    for name, grp in groups.items():
+        grp["grid"] = built[grids.archive_group(name).name]
+    return render_template("archive.html", groups=groups, total=len(rows),
                            total_size=_sum_size(rows), script_folder=lc.SCRIPT_FOLDER)
 
 
@@ -453,7 +585,7 @@ def _report_csv(name, sections):
     if g.get("data_issues"):
         return Response("Some report data is unavailable; CSV was not generated.\r\n",
                         status=503, mimetype="text/plain")
-    filename = f"{name}-{datetime.now(timezone.utc):%Y%m%d}.csv"
+    filename = f"{current_env().lower()}-{name}-{datetime.now(timezone.utc):%Y%m%d}.csv"
     if len(sections) == 1:
         rows = next(iter(sections.values())) or []
         columns = list(dict.fromkeys(key for row in rows for key in row)) or ["ObjectKey"]
@@ -481,7 +613,8 @@ def archive_export():
             for c in BASE_CSV_COLUMNS]
 
     safe_name = "".join(ch for ch in (group or "all") if ch.isalnum()) or "all"
-    return _csv_download(f"archived-{safe_name}-{datetime.now():%Y%m%d}.csv", header, (values(r) for r in rows))
+    return _csv_download(f"{current_env().lower()}-archived-{safe_name}-{datetime.now():%Y%m%d}.csv", header,
+                         (values(r) for r in rows))
 
 
 @bp.route("/branding/<filename>")
@@ -522,43 +655,61 @@ def deletion_plan():
         return render_template("deletion_plan.html", plan=None, days=DELETION_PLAN_DAYS), 503
     today = datetime.now(timezone.utc).date()
     plan, protected, undated = _deletion_plan(rows, today)
+    built = _build_grids((grids.DELETION_PLAN, plan))
+    plan_grid = built[grids.DELETION_PLAN.name]
     if export:
         header = ("ObjectKey", "ObjectType", "ObjectId", "ObjectName", "SiteCode", "LastArchivedUtc",
                   "DueDate", "DueStatus", "SizeBytes")
-        return _csv_download(f"deletion-plan-{today}.csv", header, ([r.get(c) for c in header] for r in plan))
-    return render_template("deletion_plan.html", plan=plan, days=DELETION_PLAN_DAYS, protected=protected,
-                           undated=undated, through=today + timedelta(days=DELETION_PLAN_DAYS))
+        return _csv_download(f"{current_env().lower()}-deletion-plan-{today}.csv", header,
+                             ([r.get(c) for c in header] for r in plan_grid.rows))
+    exported = _grid_export("deletion-plan", "Deletion Plan", built)
+    if exported is not None:
+        return exported
+    return render_template("deletion_plan.html", plan=plan, table=plan_grid, days=DELETION_PLAN_DAYS,
+                           protected=protected, undated=undated, through=today + timedelta(days=DELETION_PLAN_DAYS))
 
 
 @bp.route("/deletion")
 def deletion():
     rows = fetch("deleted objects", repo().deleted_objects, default=[])
-    if request.args.get("format") == "csv":
-        return _report_csv("deletion", {"Deleted objects": rows})
+    built = _build_grids((grids.DELETION_LOG, rows))
+    exported = _grid_export("deletion", "Deleted objects", built)
+    if exported is not None:
+        return exported
     by_type = _group_by_type(rows)
-    return render_template("deletion.html", rows=rows, by_type=by_type, total=len(rows), total_size=_sum_size(rows),
+    return render_template("deletion.html", table=built[grids.DELETION_LOG.name], by_type=by_type, total=len(rows),
+                           total_size=_sum_size(rows),
                            max_type=max((len(v["rows"]) for v in by_type.values()), default=0))
 
 
 @bp.route("/testing")
 def testing():
     rows = fetch("script tests", repo().script_tests, default=[])
-    if request.args.get("format") == "csv":
-        return _report_csv("testing", {"Script tests": rows})
-    return render_template("testing.html", rows=rows, totals=test_totals(rows))
+    built = _build_grids((grids.SCRIPT_TESTS, [dict(x, PassRate=_pass_rate(x)) for x in rows]))
+    exported = _grid_export("testing", "Testing", built)
+    if exported is not None:
+        return exported
+    return render_template("testing.html", table=built[grids.SCRIPT_TESTS.name], totals=test_totals(rows))
+
+
+def _pass_rate(row):
+    total = sum(int(row.get(k) or 0) for k in ("Passed", "Failed", "Skipped"))
+    return round(100 * int(row.get("Passed") or 0) / total, 1) if total else None
 
 
 @bp.route("/health")
 def health():
+    env = {"environment": current_env(), "siteCode": current_app.config.get("HK_ENV_SITES", {}).get(current_env())}
     try:
         info = repo().health()
     except DataUnavailable as exc:
-        return jsonify({"status": "down", "database": False, "error": exc.kind}), 503
+        return jsonify({**env, "status": "down", "database": False, "error": exc.kind}), 503
     except Exception:  # noqa: BLE001 - health must never raise
         current_app.logger.exception("health check failed")
-        return jsonify({"status": "down", "database": False, "error": "unexpected"}), 503
+        return jsonify({**env, "status": "down", "database": False, "error": "unexpected"}), 503
     missing = [name for name, ok in info.get("views", {}).items() if not ok]
     return jsonify({
+        **env,
         "status": "ok" if not missing else "degraded",
         "database": True,
         "databaseName": info.get("database"),

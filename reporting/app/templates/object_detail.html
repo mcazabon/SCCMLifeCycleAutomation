@@ -54,6 +54,9 @@
     {% endif %}
     <p class="muted small">Changes are recorded as <strong>{{ current_actor }}</strong>.</p>
   </form>
+  {% elif read_only %}
+    <p class="muted">{{ current_env_label }} is read-only on this site. Lifecycle actions are only available in
+      {{ default_env }}.</p>
   {% elif obj.LifecycleStage == 'Deleted' %}
     <p>This object was removed from ConfigMgr and reconciled by the collector. No further actions are possible.</p>
   {% else %}

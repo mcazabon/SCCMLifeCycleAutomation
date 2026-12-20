@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import grid with context %}
 {% block title %}Archive{% endblock %}
 {% block content %}
 <h1>Archive — awaiting deletion</h1>
@@ -29,23 +30,7 @@ administrator to remove them from ConfigMgr. The site never runs scripts; use th
   <p class="small">Deletion script:
     {% if grp.script %}<code>{{ grp.script }}</code>{% else %}<em>none in this repository — remove manually in the ConfigMgr console</em>{% endif %}
   </p>
-  <div class="table-wrap">
-  <table class="data">
-    <thead><tr><th>Name</th><th>Object ID</th><th>Site</th><th>Content source</th><th class="num">Size</th><th>Archived (UTC)</th></tr></thead>
-    <tbody>
-    {% for o in grp.rows %}
-      <tr>
-        <td><a href="{{ url_for('main.object_detail', key=o.ObjectKey) }}">{{ o.ObjectName or '(unnamed)' }}</a></td>
-        <td class="mono">{{ o.ObjectId }}</td>
-        <td>{{ o.SiteCode }}</td>
-        <td class="mono small">{{ o.ContentSource or '—' }}</td>
-        <td class="num">{{ o.SizeBytes | bytes }}</td>
-        <td class="nowrap">{{ (o.LastArchivedUtc or o.StageChangedUtc) | dt }}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
+  {{ grid(grp.grid) }}
 </section>
 {% else %}
 <p class="empty">Nothing is archived right now.</p>

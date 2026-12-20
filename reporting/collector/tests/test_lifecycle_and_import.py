@@ -75,3 +75,39 @@ def test_parse_utc_converts_offsets_and_bad_values():
     assert parse_utc("not a date") is None
     assert parse_utc(None) is None
     assert normalize_outcome("FAILED") == "Failed"
+
+
+def test_load_settings_prefers_env_then_resources_xml(tmp_path):
+    from collector.config import load_settings
+
+    xml = tmp_path / "Resources.xml"
+    xml.write_text('<sites><site1 uat="" sccmsqldbname="SCCM" sqlserver="NEO\\SQL" site="cas" '
+                   'sccmserver="neo.example"/></sites>', encoding="utf-8")
+    s = load_settings({"HK_RESOURCES_XML": str(xml)})
+    assert s.site_code == "CAS" and s.cm_server == "NEO\\SQL" and s.cm_database == "SCCM"
+    assert "Database=ConfigMgrHousekeeping;" in s.hk_conn and "ApplicationIntent=ReadOnly" in s.cm_conn
+    s = load_settings({"HK_RESOURCES_XML": str(xml), "CM_DB_CONN": "Server=other;Database=CM_X",
+                       "HK_SITE_CODE": "x01"})
+    assert s.cm_server == "other" and s.site_code == "X01"
+    with pytest.raises(ValueError):
+        xml.write_text('<sites><site1 uat="" sccmsqldbname="" sqlserver="S" site="CAS" sccmserver="x"/></sites>',
+                       encoding="utf-8")
+        load_settings({"HK_RESOURCES_XML": str(xml)})
+    xml.write_text('<sites><site1 uat="" sccmsqldbname="SCCM" sqlserver="S" site="CAS" sccmserver="x"/>'
+                   '<reportingsql uat="" sqlserver="R" sqldbname="HousekeepingProd"/></sites>', encoding="utf-8")
+    with pytest.raises(ValueError, match="only ConfigMgrHousekeeping is supported"):
+        load_settings({"HK_RESOURCES_XML": str(xml)})
+
+
+def test_reset_to_baseline_covers_every_table_and_requires_confirmation():
+    import re
+    from collector.config import REPO_ROOT
+
+    db = REPO_ROOT / "reporting" / "database"
+    tables = set(re.findall(r"CREATE TABLE hk\.(\w+)", (db / "010_tables.sql").read_text(encoding="utf-8")))
+    reset = (db / "Reset-ToBaseline.sql").read_text(encoding="utf-8")
+    deleted = set(re.findall(r"DELETE FROM hk\.(\w+);", reset))
+    assert deleted == tables - {"StageTransition"}
+    assert "MERGE hk.StageTransition" in reset
+    guard = reset.index("SESSION_CONTEXT(N'hk.ConfirmReset')")
+    assert guard < reset.index("BEGIN TRANSACTION") < reset.index("DELETE FROM")

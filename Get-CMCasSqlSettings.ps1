@@ -5,12 +5,17 @@
 
 .DESCRIPTION
     Reads the latest successful run for the site from HK_DB_CONN to find the
-    source SQL endpoint, or uses -SqlServer if specified. Then queries the
+    source SQL endpoint, or uses -SqlServer if specified. When neither is set,
+    the -Environment site in Library\Resources.xml supplies the SQL server,
+    database and site code. Then queries the
     source to verify that its local site is the requested CAS. Only SELECT
     statements are run. The script does not change environment variables.
 
 .EXAMPLE
     .\Get-CMCasSqlSettings.ps1
+
+.EXAMPLE
+    .\Get-CMCasSqlSettings.ps1 -Environment PROD
 
 .EXAMPLE
     .\Get-CMCasSqlSettings.ps1 -SiteCode CAS -SqlServer 'configmgr-sql.example\INSTANCE'
@@ -20,10 +25,21 @@ param(
     [ValidatePattern('^[A-Za-z0-9]{3}$')]
     [string]$SiteCode = 'CAS',
     [string]$SqlServer,
-    [string]$Database
+    [string]$Database,
+    [ValidateSet('DEV', 'UAT', 'PROD')]
+    [string]$Environment = 'UAT',
+    [string]$ResourcesPath = (Join-Path $PSScriptRoot 'Library\Resources.xml')
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($SqlServer) -and [string]::IsNullOrWhiteSpace($env:HK_DB_CONN) -and
+    (Test-Path -LiteralPath $ResourcesPath -PathType Leaf)) {
+    . (Join-Path $PSScriptRoot 'Library\Resources.ps1')
+    $resource = Get-HKResource -Environment $Environment -Path $ResourcesPath
+    $SqlServer = $resource.CMSqlServer
+    if (-not $Database) { $Database = $resource.CMDatabase }
+    if (-not $PSBoundParameters.ContainsKey('SiteCode')) { $SiteCode = $resource.SiteCode }
+}
 $SiteCode = $SiteCode.ToUpperInvariant()
 if (-not $Database) { $Database = "CM_$SiteCode" }
 
@@ -54,7 +70,7 @@ function Invoke-SettingsQuery {
 
 if ([string]::IsNullOrWhiteSpace($SqlServer)) {
     if ([string]::IsNullOrWhiteSpace($env:HK_DB_CONN)) {
-        throw 'Set HK_DB_CONN to read the reporting run history, or pass -SqlServer with the CAS SQL endpoint.'
+        throw 'Set HK_DB_CONN to read the reporting run history, pass -SqlServer with the CAS SQL endpoint, or create Library\Resources.xml.'
     }
 
     $run = Invoke-SettingsQuery -ConnectionString $env:HK_DB_CONN -Code $SiteCode -Query @'

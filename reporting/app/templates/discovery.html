@@ -1,60 +1,18 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_badge %}
+{% from "_macros.html" import grid with context %}
 {% block title %}Discovery{% endblock %}
 {% block content %}
 <h1>Discovery</h1>
 <p class="lead">Discovery rules are the SQL queries in <code>SQL Queries\</code>, run by the collector against the
 ConfigMgr site. Each finding links an object to the rule that proposed it for cleanup.</p>
 
-<section class="card">
+<section class="card" id="rules">
   <h2>Rules <span class="muted small">{{ rules | length }} rules · {{ total_findings | num }} open findings</span></h2>
-  <div class="table-wrap">
-  <table class="data">
-    <thead><tr><th>Rule</th><th>Category</th><th>Object type</th><th>Enabled</th><th class="num">Open findings</th><th>Last run (UTC)</th><th>Last status</th></tr></thead>
-    <tbody>
-    {% for r in rules %}
-      <tr class="{{ '' if r.IsEnabled else 'disabled-row' }}">
-        <td><a href="{{ url_for('main.rule_detail', rule_id=r.RuleId) }}">{{ r.RuleName }}</a></td>
-        <td>{{ r.Category or '—' }}</td>
-        <td>{{ r.ObjectType }}</td>
-        <td>{{ 'Yes' if r.IsEnabled else 'No' }}</td>
-        <td class="num">{{ r.OpenFindingCount | num }}</td>
-        <td class="nowrap">{{ r.LastRunUtc | dt }}</td>
-        <td>{{ status_badge(r.LastRunStatus) if r.LastRunStatus else '—' }}</td>
-      </tr>
-    {% else %}
-      <tr><td colspan="7" class="empty">No discovery rules registered.</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
+  {{ grid(grids['rules']) }}
 </section>
 
-<section class="card">
+<section class="card" id="run-history">
   <h2>Collection run history <span class="muted small">latest {{ runs | length }}</span></h2>
-  <div class="table-wrap">
-  <table class="data">
-    <thead><tr><th>Run</th><th>Site</th><th>Source server</th><th>Started (UTC)</th><th>Duration</th><th>Status</th>
-      <th class="num">Rules ok</th><th class="num">Rules failed</th><th class="num">Findings</th><th>Notes</th></tr></thead>
-    <tbody>
-    {% for r in runs %}
-      <tr>
-        <td class="mono">{{ r.RunId }}</td>
-        <td>{{ r.SiteCode }}</td>
-        <td>{{ r.SourceServer }}</td>
-        <td class="nowrap">{{ r.StartedUtc | dt }}</td>
-        <td>{{ r.DurationSeconds | duration }}</td>
-        <td>{{ status_badge(r.Status) }}</td>
-        <td class="num">{{ r.RulesSucceeded | num }}</td>
-        <td class="num {{ 'bad-text' if r.RulesFailed }}">{{ r.RulesFailed | num }}</td>
-        <td class="num">{{ r.FindingCount | num }}</td>
-        <td class="notes">{{ r.Notes or '' }}</td>
-      </tr>
-    {% else %}
-      <tr><td colspan="10" class="empty">No collection runs recorded.</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
+  {{ grid(grids['collection-runs']) }}
 </section>
 {% endblock %}

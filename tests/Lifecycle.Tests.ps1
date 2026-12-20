@@ -112,4 +112,63 @@ Set-Location -LiteralPath $PSScriptRoot
         (& $runner -Stage Delete -Group Package -Apply -WhatIf -WarningAction SilentlyContinue) | Should Be $true
         (Get-Location).Path | Should Be $initialLocation
     }
+
+    Context 'Library\Resources.xml' {
+        $libraryDir = Join-Path $TestDrive 'Library'
+        [void](New-Item -ItemType Directory -Path $libraryDir -Force)
+        Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot) 'Library\Resources.ps1') -Destination $libraryDir
+        $xmlPath = Join-Path $TestDrive 'Resources.test.xml'
+        Set-Content -LiteralPath $xmlPath -Encoding UTF8 -Value @'
+<sites>
+  <site1 uat="" sccmsqldbname="SCCM" sqlserver="UATSQL\INST" site="cas" sccmserver="uat.example"></site1>
+  <site1 prod="" sccmsqldbname="CM_PR1" sqlserver="PRODSQL" site="PR1" sccmserver="prod.example"></site1>
+  <reportingsql prod="" sqlserver="PRODREP\INST" sqldbname="ConfigMgrHousekeeping"></reportingsql>
+  <site1 dev="" sccmsqldbname="CM_DV1" sqlserver="DEVSQL" site="DV1" sccmserver="dev.example"></site1>
+  <reportingsql dev="" sqlserver="DEVREP" sqldbname="HousekeepingDev"></reportingsql>
+  <spdwsql spdwsql="" sqlserver="X" sqldbname="Y"></spdwsql>
+</sites>
+'@
+        $envPython = Join-Path $TestDrive 'collector env.cmd'
+        Set-Content -LiteralPath $envPython -Encoding ASCII -Value @'
+@echo off
+echo HK=%HK_DB_CONN%
+echo CM=%CM_DB_CONN%
+echo ENV=%HK_ENVIRONMENT%
+exit /b 0
+'@
+        $resourceVars = 'HK_ENVIRONMENT', 'CM_SQL_SERVER', 'CM_SQL_DATABASE', 'HK_SITE_CODE', 'HK_SITE_SERVER'
+
+        It 'reads the environment site and reporting nodes, defaulting the reporting database to the site SQL server' {
+            . (Join-Path $libraryDir 'Resources.ps1')
+            $uat = Get-HKResource -Path $xmlPath
+            $uat.SiteCode | Should Be 'CAS'
+            $uat.CMSqlServer | Should Be 'UATSQL\INST'
+            $uat.ReportingSqlServer | Should Be 'UATSQL\INST'
+            $uat.ReportingDatabase | Should Be 'ConfigMgrHousekeeping'
+            $prod = Get-HKResource -Environment PROD -Path $xmlPath
+            "$($prod.SiteServer)|$($prod.CMDatabase)|$($prod.ReportingSqlServer)|$($prod.ReportingDatabase)" |
+                Should Be 'prod.example|CM_PR1|PRODREP\INST|ConfigMgrHousekeeping'
+            { Get-HKResource -Environment DEV -Path $xmlPath } |
+                Should Throw "names database 'HousekeepingDev'; only ConfigMgrHousekeeping is supported"
+        }
+
+        It 'fills missing connections from Resources.xml for the collector run only' {
+            $env:HK_DB_CONN = $null
+            $env:CM_DB_CONN = $null
+            foreach ($name in $resourceVars) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+            $output = & $runner -Stage Discover -Environment PROD -ResourcesPath $xmlPath -PythonPath $envPython -Confirm:$false
+            $output[0] | Should Match '^HK=.*Server=PRODREP\\INST;Database=ConfigMgrHousekeeping;'
+            $output[1] | Should Match '^CM=.*Server=PRODSQL;Database=CM_PR1;.*ApplicationIntent=ReadOnly;'
+            $output[2] | Should Be 'ENV=PROD'
+            $env:HK_DB_CONN | Should BeNullOrEmpty
+            $env:CM_DB_CONN | Should BeNullOrEmpty
+            foreach ($name in $resourceVars) { [Environment]::GetEnvironmentVariable($name) | Should BeNullOrEmpty }
+        }
+
+        It 'keeps connections already set in the session' {
+            $output = & $runner -Stage Discover -ResourcesPath $xmlPath -PythonPath $envPython -Confirm:$false
+            $output[0] | Should Be 'HK=mock reporting database'
+            $output[1] | Should Be 'CM=mock ConfigMgr database'
+        }
+    }
 }

@@ -68,6 +68,34 @@ recorded as a **PartiallySucceeded** or **Failed** run under *Retire rename (RET
 
 If the database or its views are not available, every page still loads and shows a banner.
 
+### Environments (DEV, UAT, PROD)
+
+Each environment is its own ConfigMgr hierarchy with its own `ConfigMgrHousekeeping` database, because object
+keys such as `Collection:SMS00001` are only unique within a hierarchy. Pick the environment with the
+**DEV / UAT / PROD** switch in the header. The choice (`?env=UAT`) is remembered for the browser session and
+applies to every tab, CSV export (file names start with `dev-`, `uat-` or `prod-`), print/PDF report and
+`/health`. Environments without a connection string are shown greyed out. Selecting one keeps the current
+environment and shows a notice.
+
+| Setting | Meaning |
+|---|---|
+| `HK_DB_CONN` / `run-site.ps1 -ConnectionString` | Default environment database (UAT) |
+| `HK_DB_CONN_DEV`, `HK_DB_CONN_UAT`, `HK_DB_CONN_PROD` / `-DevConnectionString`, `-ProdConnectionString` | Database per environment |
+| `HK_SITE_DEV`, `HK_SITE_UAT`, `HK_SITE_PROD` / `-DevSiteCode`, `-UatSiteCode`, `-ProdSiteCode` | Site code shown next to the environment. UAT defaults to `CAS` |
+| `HK_DEFAULT_ENV` | Environment shown first (default `UAT`) |
+| `HK_RESOURCES_XML` | Resources file (default `..\Library\Resources.xml`) |
+
+Any environment without a connection string or site code above is read from the `dev=""`, `uat=""` or
+`prod=""` nodes in [Resources.xml](../Library/Resources.sample.xml): the `reportingsql` node gives the
+reporting server, and the ConfigMgr site node gives the site code. Without a `reportingsql`
+node, `ConfigMgrHousekeeping` on the site node's `sqlserver` is used. Environments differ by server only:
+the site, collector and `Resources.xml` reader all refuse any reporting database other than
+`ConfigMgrHousekeeping`, because that is the only database `Deploy-ReportingDatabase.ps1` and
+`Reset-ToBaseline.sql` deploy and reset.
+
+Lifecycle actions on object pages are only offered in the default environment; other environments are
+read-only on the site.
+
 ### Exports and branding
 
 Every report page has **Export CSV** and **Print / Save as PDF** buttons. CSV uses the page's current
@@ -173,24 +201,43 @@ py -3.11 -m venv .venv                     # skipped by run-site.ps1 if it exist
 ## Run
 
 ```powershell
-.\run-site.ps1                 # http://127.0.0.1:5080/; connects to neo\neosql
+.\run-site.ps1                 # http://127.0.0.1:5080/; connects using ..\Library\Resources.xml
 .\run-site.ps1 -Port 8080
 .\run-site.ps1 -Demo           # in-memory sample data, no SQL Server needed
 ```
 
 `run-site.ps1` creates the venv if needed, installs `requirements.txt`, and runs
 `python -m app` (waitress). Stop it with Ctrl+C.
-By default, the launcher connects to `ConfigMgrHousekeeping` on `neo\neosql`
-using the Windows identity running PowerShell. To use a different instance,
-set `HK_DB_CONN` or pass `-ConnectionString` (which takes precedence).
-Restart the site after changing the connection. If you run `python -m app`
-directly instead of using the launcher, set `HK_DB_CONN` explicitly.
+By default, the site connects to the reporting database in `Library\Resources.xml`
+(see [Environments](#environments-dev-uat-prod)) using the Windows identity running PowerShell.
+To use a different instance, set `HK_DB_CONN` or pass `-ConnectionString` (which takes precedence).
+Restart the site after changing the connection. Without either, or `Resources.xml`, the launcher stops
+with an error.
+
+### Reset to a greenfield baseline
+
+[Reset-ToBaseline.sql](database/Reset-ToBaseline.sql) deletes every row in the reporting tables (runs,
+objects, findings, lifecycle events, archives, stage process runs, test results and rules), restarts the
+identity columns at 1, and restores the baseline lifecycle stages. The schema, views, procedures and roles
+are kept. Take a backup first if you may need the history.
+
+```powershell
+cd .\reporting\database
+.\Deploy-ReportingDatabase.ps1 -ResetToBaseline            # UAT server from Resources.xml; asks to confirm
+.\Deploy-ReportingDatabase.ps1 -ResetToBaseline -Environment PROD
+```
+
+The deploy script runs the reset, then reapplies `000`–`050`, which re-seeds the discovery rules. The
+next `Invoke-CMHousekeepingLifecycle.ps1 -Stage Discover` brings objects back in as Discovered. To run
+the script yourself in SSMS, first run
+`EXEC sys.sp_set_session_context @key = N'hk.ConfirmReset', @value = N'RESET ConfigMgrHousekeeping';`
+in the same session (the script refuses to run without it), then run `050_seed_rules.sql`.
 
 ### Environment variables
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `HK_DB_CONN` | `Driver={ODBC Driver 18 for SQL Server};Server=neo\neosql;Database=ConfigMgrHousekeeping;Trusted_Connection=yes;TrustServerCertificate=yes;` (via launcher) | pyodbc connection string. A `CM_*` database is refused. |
+| `HK_DB_CONN` | From `Library\Resources.xml` | pyodbc connection string. A `CM_*` database is refused. |
 | `HK_HOST` | `127.0.0.1` | Bind address. The site has no login, so keep it on localhost. |
 | `HK_PORT` | `5080` | Port |
 | `HK_SECRET_KEY` | random at startup | Session and CSRF signing key. Set it to keep sessions across restarts. |

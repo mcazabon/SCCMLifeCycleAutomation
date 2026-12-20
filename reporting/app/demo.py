@@ -25,6 +25,18 @@ def _now():
     return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
 
 
+def _matches(value, op, wanted) -> bool:
+    """Evaluate one ObjectQuery.column_conditions() entry the way SQL Server would (NULL never matches)."""
+    if value is None:
+        return False
+    if op == "like":
+        return wanted.casefold() in str(value).casefold()
+    if isinstance(value, datetime) and value.tzinfo:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return {"=": value == wanted, ">": value > wanted, "<": value < wanted,
+            ">=": value >= wanted, "<=": value <= wanted}[op]
+
+
 class DemoRepository:
     def __init__(self):
         now = _now()
@@ -231,6 +243,9 @@ class DemoRepository:
             rows = [o for o in rows if any(s in str(o.get(c) or "").lower() for c in ("ObjectName", "ObjectId", "ContentSource"))]
         if q.protected:
             rows = [o for o in rows if o["IsProtected"]]
+        conditions, _ = q.column_conditions()
+        for column, op, value in conditions:
+            rows = [o for o in rows if _matches(o.get(column), op, value)]
         return rows
 
     def objects(self, q: ObjectQuery, fixed_stage=None):

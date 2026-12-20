@@ -60,7 +60,22 @@ OBJECT_SORTS = {
     "lastseen": "LastSeenUtc",
     "changed": "StageChangedUtc",
     "archived": "LastArchivedUtc",
+    "rules": "RuleNames",
 }
+# Per-column filters on the object tables (?f_<key>=...): key -> (SQL column, kind). See column_conditions().
+OBJECT_FILTERS = {
+    "name": ("ObjectName", "text"),
+    "id": ("ObjectId", "text"),
+    "site": ("SiteCode", "text"),
+    "rules": ("RuleNames", "text"),
+    "size": ("SizeBytes", "bytes"),
+    "findings": ("OpenFindingCount", "number"),
+    "changed": ("StageChangedUtc", "date"),
+}
+OBJECT_FILTER_LABELS = {"name": "Name", "id": "Object ID", "site": "Site", "rules": "Rules", "size": "Size",
+                        "findings": "Findings", "changed": "Stage changed"}
+_COMPARISON = re.compile(r"^\s*(>=|<=|>|<|=)?\s*(.+?)\s*$")
+_DATE = re.compile(r"^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?$")
 DEFAULT_SORT = "changed"
 DEFAULT_DIRECTION = "desc"
 MAX_PAGE_SIZE = 500
@@ -96,6 +111,7 @@ class ObjectQuery:
     direction: str = DEFAULT_DIRECTION
     page: int = 1
     page_size: int = 50
+    columns: dict = field(default_factory=dict)  # per-column filters, OBJECT_FILTERS key -> text
 
     def __post_init__(self) -> None:
         self.stage = (self.stage or "").strip() or None
@@ -108,10 +124,74 @@ class ObjectQuery:
         self.direction = "asc" if str(self.direction).lower() == "asc" else "desc"
         self.page = max(1, _to_int(self.page, 1))
         self.page_size = min(MAX_PAGE_SIZE, max(1, _to_int(self.page_size, 50)))
+        self.columns = {k: str(v).strip()[:200] for k, v in (self.columns or {}).items()
+                        if k in OBJECT_FILTERS and v is not None and str(v).strip()}
 
     @property
     def offset(self) -> int:
         return (self.page - 1) * self.page_size
+
+    def column_conditions(self) -> tuple[list[tuple[str, str, Any]], list[str]]:
+        """Return ``([(sql_column, op, value)], [invalid filter labels])`` for the column filters.
+
+        ``op`` is ``like`` (contains, case-insensitive) or a comparison (=, >, <, >=, <=). Number filters
+        take ``>10``, ``<=5`` or ``3`` (sizes also ``>1GB``); date filters take ``2026``, ``2026-12`` or
+        ``2026-12-20`` with an optional comparison, matched against the whole period.
+        """
+        conditions, invalid = [], []
+        for key, raw in self.columns.items():
+            column, kind = OBJECT_FILTERS[key]
+            if kind == "text":
+                conditions.append((column, "like", raw))
+                continue
+            op, operand = _COMPARISON.match(raw).groups()
+            op = op or "="
+            if kind == "date":
+                period = _date_period(operand)
+                if period is None:
+                    invalid.append(OBJECT_FILTER_LABELS[key])
+                    continue
+                start, end = period
+                conditions.extend({"=": [(column, ">=", start), (column, "<", end)], ">": [(column, ">=", end)],
+                                   ">=": [(column, ">=", start)], "<": [(column, "<", start)],
+                                   "<=": [(column, "<", end)]}[op])
+                continue
+            number = _parse_number(operand, sizes=kind == "bytes")
+            if number is None:
+                invalid.append(OBJECT_FILTER_LABELS[key])
+            else:
+                conditions.append((column, op, number))
+        return conditions, invalid
+
+
+_NUMBER = re.compile(r"^(-?\d+(?:\.\d+)?)\s*([kmgt]?b)?$", re.I)
+_UNITS = {"": 1, "b": 1, "kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3, "tb": 1024 ** 4}
+
+
+def _parse_number(raw: str, sizes: bool = False):
+    match = _NUMBER.match(raw.strip())
+    if not match or (match.group(2) and not sizes):
+        return None
+    value = float(match.group(1)) * _UNITS[(match.group(2) or "").lower()]
+    return int(value) if value.is_integer() else value
+
+
+def _date_period(raw: str) -> tuple[datetime, datetime] | None:
+    """``2026`` / ``2026-12`` / ``2026-12-20`` -> [start, end) as naive UTC datetimes."""
+    match = _DATE.match(raw.strip())
+    if not match:
+        return None
+    year, month, day = (int(x) if x else None for x in match.groups())
+    try:
+        if day:
+            start = datetime(year, month, day)
+            return start, start + timedelta(days=1)
+        if month:
+            start = datetime(year, month, 1)
+            return start, datetime(year + (month == 12), month % 12 + 1, 1)
+        return datetime(year, 1, 1), datetime(year + 1, 1, 1)
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -158,6 +238,15 @@ def build_object_filter(q: ObjectQuery, fixed_stage: str | None = None) -> tuple
         params.extend([like, like, like])
     if q.protected:
         clauses.append("IsProtected = 1")
+    conditions, _ = q.column_conditions()
+    for column, op, value in conditions:
+        # column and op come from fixed whitelists (OBJECT_FILTERS and column_conditions); value is a parameter.
+        if op == "like":
+            clauses.append(f"{column} LIKE ?")
+            params.append(f"%{escape_like(value)}%")
+        else:
+            clauses.append(f"{column} {op} ?")
+            params.append(value)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     return where, params
 
@@ -391,6 +480,21 @@ class SqlRepository:
             raise TransitionError(f"The database rejected the change: {message}") from exc
         finally:
             conn.close()
+
+
+class ReadOnlyRepository:
+    """Reads from ``inner``; refuses lifecycle changes. Used for non-default environments."""
+
+    def __init__(self, inner, environment: str):
+        self._inner = inner
+        self.environment = environment
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def transition(self, *args, **kwargs) -> None:
+        raise TransitionError(f"{self.environment} is read-only on this site; lifecycle changes are only made "
+                              "in the default environment.")
 
 
 def today_utc() -> date:

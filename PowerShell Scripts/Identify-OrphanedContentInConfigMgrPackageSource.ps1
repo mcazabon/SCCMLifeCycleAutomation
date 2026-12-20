@@ -4,8 +4,8 @@
 ## The script will take time to run depending on the number of directories in your package source and the number of content source locations in ConfigMgr
 
 # Variables
-$script:dataSource = 'MYSQLSERVER' 
-$script:database = 'CM_ABC'
+$script:dataSource = if ($env:CM_SQL_SERVER) { $env:CM_SQL_SERVER } else { 'MYSQLSERVER' } # Set-HKConnectionEnvironment (Library\Resources.ps1) sets CM_SQL_* from Resources.xml 
+$script:database = if ($env:CM_SQL_DATABASE) { $env:CM_SQL_DATABASE } else { 'CM_ABC' }
 $PackageSource = "\\sccm-sofs\PackageSource"
 $SearchDepth = 8
 

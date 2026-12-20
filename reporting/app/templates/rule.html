@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import status_badge, object_table, pager %}
+{% from "_macros.html" import status_badge, object_table, pager with context %}
 {% block title %}{{ rule.RuleName if rule else 'Rule' }}{% endblock %}
 {% block content %}
 <p class="crumbs"><a href="{{ url_for('main.discovery') }}">Discovery</a> › Rule</p>
@@ -20,8 +20,16 @@
   <h2>Objects flagged by this rule</h2>
   <p class="small"><a href="{{ url_for('main.objects', rule=rule.RuleName) }}">Open in the object browser with more filters →</a></p>
   {% if page %}
-    {{ object_table(page.rows) }}
-    {{ pager(page, 'main.rule_detail', {'rule_id': rule.RuleId, 'sort': query.sort, 'dir': query.direction}) }}
+    <form id="rule-objects-filter" class="table-filters" method="get" action="{{ url_for('main.rule_detail', rule_id=rule.RuleId) }}">
+      <input type="hidden" name="sort" value="{{ query.sort }}">
+      <input type="hidden" name="dir" value="{{ query.direction }}">
+      {% if query.object_type %}<input type="hidden" name="type" value="{{ query.object_type }}">{% endif %}
+      {% if query.stage %}<input type="hidden" name="stage" value="{{ query.stage }}">{% endif %}
+      <button type="submit" class="btn btn-secondary">Apply filters</button>
+      <a class="btn btn-secondary" href="{{ url_for('main.rule_detail', rule_id=rule.RuleId) }}">Clear filters</a>
+    </form>
+    {{ object_table(page.rows, query=query, endpoint='main.rule_detail', args=base_args, form='rule-objects-filter', types=types) }}
+    {{ pager(page, 'main.rule_detail', base_args) }}
   {% endif %}
 </section>
 {% else %}
