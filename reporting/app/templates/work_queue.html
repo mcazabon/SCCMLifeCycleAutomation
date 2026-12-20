@@ -1,0 +1,226 @@
+{% extends "base.html" %}
+{% from "_macros.html" import stage_badge, status_badge, protected_badge %}
+{% block title %}Work Queue{% endblock %}
+
+{% macro events_table(events) %}
+<div class="table-wrap">
+  <table class="data">
+    <thead><tr><th>Changed (UTC)</th><th>Object</th><th>Previous stage</th><th>Actor</th><th>Source</th><th>Notes</th></tr></thead>
+    <tbody>
+      {% for e in events %}
+      <tr>
+        <td class="nowrap">{{ e.EventUtc | dt }}</td>
+        <td><a href="{{ url_for('main.object_detail', key=e.ObjectKey) }}">{{ e.ObjectKey }}</a></td>
+        <td>{{ stage_badge(e.FromStage) if e.FromStage else '—' }}</td>
+        <td>{{ e.Actor }}</td>
+        <td>{{ e.Source }}</td>
+        <td class="notes queue-notes">{{ e.Notes or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endmacro %}
+
+{% macro stage_runs_table(rows) %}
+<div class="table-wrap">
+  <table class="data">
+    <thead><tr><th>Stage run</th><th>Process</th><th>Started (UTC)</th><th>Duration</th><th>Status</th><th class="num">Objects OK / failed</th><th>Notes</th></tr></thead>
+    <tbody>
+      {% for s in rows %}
+      <tr>
+        <td class="mono">{{ s.StageRunId }}</td>
+        <td>{{ s.ProcessName }}<div class="muted small">by {{ s.Actor }}{% if s.CollectionRunId %} · collection run <a href="#run-{{ s.CollectionRunId }}">{{ s.CollectionRunId }}</a>{% endif %}</div></td>
+        <td class="nowrap">{{ s.StartedUtc | dt }}</td>
+        <td>{{ s.DurationSeconds | duration }}</td>
+        <td>{{ status_badge(s.Status) }}</td>
+        <td class="num">{{ s.ObjectsProcessed | num }} / {{ s.ObjectsFailed | num }}</td>
+        <td class="notes">{% if s.Notes %}<details><summary>View notes</summary><div class="queue-notes">{{ s.Notes }}</div></details>{% else %}—{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endmacro %}
+
+{% block content %}
+<h1>Work Queue</h1>
+<p class="lead">Review what is in each lifecycle stage, what was processed recently, and what needs investigation. This page does not run any jobs or change objects.</p>
+<nav class="buttons" aria-label="Work queue sections">
+  <a class="btn btn-secondary" href="#stage-processing">Stage processing</a>
+  <a class="btn btn-secondary" href="#process-runs">Process runs</a>
+  <a class="btn btn-secondary" href="#deletion-audits">Deletion audits</a>
+  <a class="btn btn-secondary" href="#scan-warnings">Scan warnings</a>
+  <a class="btn btn-secondary" href="#archive-exceptions">Archive exceptions</a>
+  <a class="btn btn-secondary" href="#protected-objects">Protected</a>
+</nav>
+
+<section id="stage-processing" aria-labelledby="stage-processing-heading">
+  <h2 id="stage-processing-heading">Lifecycle stage processing</h2>
+  {% if stages is none %}
+    <p class="empty">Current stage counts are unavailable.</p>
+  {% else %}
+    <div class="pipeline">
+      {% for stage in all_stages %}
+      <a class="stage-card {{ stage | stage_class }}" href="{{ url_for('main.objects', stage=stage) }}">
+        <span class="stage-name">{{ stage | stage_label }}</span>
+        <span class="stage-count">{{ stages[stage].count | num }}</span>
+        <span class="stage-size">{{ stages[stage].size | bytes }}</span>
+      </a>
+      {% endfor %}
+    </div>
+  {% endif %}
+</section>
+
+<section class="card" id="process-runs" aria-labelledby="process-runs-heading">
+  <h2 id="process-runs-heading">Process runs by stage</h2>
+  <p class="muted small">Latest {{ limit }} process runs for each lifecycle stage, recorded by the collector: discovery scans (Discovered), review-first moves (Under review), metadata archives (Archived) and deletion reconciliation (Deleted). Recent transitions into each stage are listed with its runs.</p>
+  {% for stage in all_stages %}
+    {% set runs_for_stage = stage_runs[stage] if stage_runs is not none else none %}
+    {% set run_count = runs_for_stage | length if runs_for_stage is not none else 0 %}
+    <details class="queue-stage" id="stage-runs-{{ stage }}"{% if runs_for_stage %} open{% endif %}>
+      <summary>{{ stage_badge(stage) }} · {{ run_count }} recent process {{ 'run' if run_count == 1 else 'runs' }}</summary>
+      <h3 class="small">Process runs</h3>
+      {% if runs_for_stage is none %}
+        <p class="empty">Stage process runs are unavailable.</p>
+      {% elif runs_for_stage %}
+        {{ stage_runs_table(runs_for_stage) }}
+      {% elif stage == 'Excluded' %}
+        <p class="empty">No process runs recorded. Exclusions and restores are manual site actions, listed as transitions below.</p>
+      {% else %}
+        <p class="empty">No process runs recorded for this stage.</p>
+      {% endif %}
+      {% if stage != 'Deleted' %}
+        <h3 class="small">Recent transitions into {{ stage | stage_label }}</h3>
+        {% if activity is none %}<p class="empty">Stage activity is unavailable.</p>
+        {% elif activity[stage] %}{{ events_table(activity[stage]) }}
+        {% else %}<p class="empty">No transitions into this stage recorded.</p>{% endif %}
+      {% else %}
+        <p class="muted small">Transitions to Deleted are listed under <a href="#deletion-audits">Deletion audits</a>.</p>
+      {% endif %}
+    </details>
+  {% endfor %}
+
+  <h3>Collection runs</h3>
+  <p class="muted small">Latest {{ limit }} collector runs. Each run performs the Discovered scan and Deleted reconciliation shown above.</p>
+  {% if runs is none %}
+    <p class="empty">Collection runs are unavailable.</p>
+  {% elif not runs %}
+    <p class="empty">No collection runs recorded.</p>
+  {% else %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>Run</th><th>Site</th><th>Started (UTC)</th><th>Duration</th><th>Status</th><th class="num">Rules OK / failed</th><th>Collector notes</th></tr></thead>
+        <tbody>
+          {% for r in runs %}
+          <tr id="run-{{ r.RunId }}">
+            <td class="mono">{{ r.RunId }}</td>
+            <td>{{ r.SiteCode }}</td>
+            <td class="nowrap">{{ r.StartedUtc | dt }}</td>
+            <td>{{ r.DurationSeconds | duration }}</td>
+            <td>{{ status_badge(r.Status) }}</td>
+            <td class="num">{{ r.RulesSucceeded | num }} / {{ r.RulesFailed | num }}</td>
+            <td class="notes">{% if r.Notes %}<details><summary>View notes</summary><div class="queue-notes">{{ r.Notes }}</div></details>{% else %}—{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+
+<section class="card" id="deletion-audits" aria-labelledby="deletion-audits-heading">
+  <h2 id="deletion-audits-heading">Deletion audits</h2>
+  <p class="muted small">Latest {{ limit }} transitions to Deleted. These records show reconciliation outcomes, not deletion-script executions or content removal. <a href="{{ url_for('main.deletion') }}">View deleted objects</a>.</p>
+  {% if activity is none %}<p class="empty">Deletion audits are unavailable.</p>
+  {% elif activity['Deleted'] %}{{ events_table(activity['Deleted']) }}
+  {% else %}<p class="empty">No deletion audits recorded.</p>{% endif %}
+</section>
+
+<section class="card" id="scan-warnings" aria-labelledby="scan-warnings-heading">
+  <h2 id="scan-warnings-heading">Scan warnings and failures</h2>
+  <p class="muted small">Latest {{ limit }} rule diagnostics, including warnings from successful rules. See <a href="#process-runs">collector notes</a> for run-level issues, including reconciliation warnings.</p>
+  {% if diagnostics is none %}<p class="empty">Scan warnings are unavailable.</p>
+  {% elif not diagnostics %}<p class="empty">No scan warnings or failures recorded.</p>
+  {% else %}
+    {% set displayed_run_ids = runs | map(attribute='RunId') | list if runs else [] %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>Run</th><th>Rule</th><th>Completed (UTC)</th><th>Rule status</th><th>Diagnostic</th></tr></thead>
+        <tbody>
+          {% for d in diagnostics %}
+          <tr>
+            <td class="mono">{% if d.RunId in displayed_run_ids %}<a href="#run-{{ d.RunId }}">{{ d.RunId }}</a>{% else %}{{ d.RunId }}{% endif %}</td>
+            <td><a href="{{ url_for('main.rule_detail', rule_id=d.RuleId) }}">{{ d.RuleName }}</a></td>
+            <td class="nowrap">{{ d.CompletedUtc | dt }}</td>
+            <td>{{ status_badge(d.Status) }}</td>
+            <td class="notes queue-notes">{{ d.ErrorMessage or 'No details recorded.' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+
+<section class="card" id="archive-exceptions" aria-labelledby="archive-exceptions-heading">
+  <h2 id="archive-exceptions-heading">Archive exceptions</h2>
+  <p class="muted small">Latest {{ limit }} warnings and section errors saved in archive snapshots, followed by archive runs that failed or completed with issues.</p>
+  {% if exceptions is none %}<p class="empty">Archive exceptions are unavailable.</p>
+  {% elif not exceptions %}<p class="empty">No archive exceptions recorded.</p>
+  {% else %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>Archive</th><th>Object</th><th>Archived (UTC)</th><th>Actor</th><th>Section</th><th>Diagnostic</th></tr></thead>
+        <tbody>
+          {% for e in exceptions %}
+          <tr>
+            <td class="mono">{{ e.ArchiveId }}</td>
+            <td><a href="{{ url_for('main.object_detail', key=e.ObjectKey) }}">{{ e.ObjectKey }}</a></td>
+            <td class="nowrap">{{ e.ArchivedUtc | dt }}</td>
+            <td>{{ e.ArchivedBy }}</td>
+            <td>{{ e.Section }}</td>
+            <td class="notes queue-notes">{{ e.Message }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+  <h3>Archive runs with issues</h3>
+  {% if stage_runs is none %}<p class="empty">Archive runs are unavailable.</p>
+  {% else %}
+    {% set archive_issues = stage_runs['Archived'] | rejectattr('Status', 'equalto', 'Succeeded') | list %}
+    {% if archive_issues %}{{ stage_runs_table(archive_issues) }}
+    {% else %}<p class="empty">No failed or partial archive runs recorded.</p>{% endif %}
+  {% endif %}
+</section>
+
+<section class="card" id="protected-objects" aria-labelledby="protected-objects-heading">
+  <h2 id="protected-objects-heading">Protected objects (SkipAutomationRemoval)</h2>
+  <p class="muted small">Objects whose ConfigMgr comment or description contains <code>SkipAutomationRemoval</code>, as captured by
+    the latest collector run. Protected objects that are under review or archived need an owner decision.
+    <a href="{{ url_for('main.objects', protected=1) }}">View all protected objects</a>.</p>
+  {% if protected is none %}<p class="empty">Protected objects are unavailable.</p>
+  {% elif not protected.rows %}<p class="empty">No protected objects captured.</p>
+  {% else %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>Object</th><th>Type</th><th>Stage</th><th>Status</th><th>ConfigMgr comment / description</th></tr></thead>
+        <tbody>
+          {% for o in protected.rows %}
+          <tr>
+            <td><a href="{{ url_for('main.object_detail', key=o.ObjectKey) }}">{{ o.ObjectName or o.ObjectKey }}</a></td>
+            <td>{{ o.ObjectType }}</td>
+            <td>{{ stage_badge(o.LifecycleStage) }}</td>
+            <td>{{ protected_badge(o) }}{% if o.LifecycleStage in ('UnderReview', 'Archived') %} {{ status_badge('Needs attention') }}{% endif %}</td>
+            <td class="notes queue-notes">{{ o.ProtectionNote or 'SkipAutomationRemoval' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if protected.total > protected.rows | length %}<p class="muted small">Showing {{ protected.rows | length }} of {{ protected.total | num }}.</p>{% endif %}
+  {% endif %}
+</section>
+{% endblock %}

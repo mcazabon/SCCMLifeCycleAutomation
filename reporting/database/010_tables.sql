@@ -84,6 +84,19 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_ManagedObject_Stage_T
     CREATE INDEX IX_ManagedObject_Stage_Type ON hk.ManagedObject (LifecycleStage, ObjectType) INCLUDE (SizeBytes);
 GO
 
+/* Automation bypass (additive, reporting only): objects whose ConfigMgr comment/description
+   contains 'SkipAutomationRemoval' are captured by the collector and reported as Protected. */
+IF COL_LENGTH(N'hk.ManagedObject', N'IsProtected') IS NULL
+    ALTER TABLE hk.ManagedObject ADD IsProtected bit NOT NULL
+        CONSTRAINT DF_ManagedObject_IsProtected DEFAULT (0);
+GO
+IF COL_LENGTH(N'hk.ManagedObject', N'ProtectionNote') IS NULL
+    ALTER TABLE hk.ManagedObject ADD ProtectionNote nvarchar(400) NULL;
+GO
+IF COL_LENGTH(N'hk.ManagedObject', N'ProtectionCheckedUtc') IS NULL
+    ALTER TABLE hk.ManagedObject ADD ProtectionCheckedUtc datetime2(3) NULL;
+GO
+
 /* ---------------------------------------------------------------------------
    hk.DiscoveryFinding
 --------------------------------------------------------------------------- */
@@ -205,6 +218,35 @@ BEGIN
         CONSTRAINT CK_RuleRunResult_Status CHECK (Status IN (N'Succeeded', N'Failed'))
     );
 END
+GO
+
+-- One row per execution of a lifecycle stage process (discovery scan, review,
+-- metadata archive, deletion reconciliation, exclusion/restore), written via
+-- hk.usp_RecordStageRun. CollectionRunId links collector discover runs.
+IF OBJECT_ID(N'hk.StageProcessRun', N'U') IS NULL
+BEGIN
+    CREATE TABLE hk.StageProcessRun
+    (
+        StageRunId        int IDENTITY(1,1) NOT NULL CONSTRAINT PK_StageProcessRun PRIMARY KEY,
+        Stage             nvarchar(20)   NOT NULL,
+        ProcessName       nvarchar(100)  NOT NULL,
+        CollectionRunId   int            NULL CONSTRAINT FK_StageProcessRun_Run REFERENCES hk.CollectionRun (RunId),
+        StartedUtc        datetime2(3)   NOT NULL,
+        CompletedUtc      datetime2(3)   NOT NULL CONSTRAINT DF_StageProcessRun_CompletedUtc DEFAULT (SYSUTCDATETIME()),
+        Status            nvarchar(20)   NOT NULL,
+        Actor             nvarchar(256)  NOT NULL,
+        ObjectsProcessed  int            NOT NULL CONSTRAINT DF_StageProcessRun_ObjectsProcessed DEFAULT (0),
+        ObjectsFailed     int            NOT NULL CONSTRAINT DF_StageProcessRun_ObjectsFailed DEFAULT (0),
+        Notes             nvarchar(max)  NULL,
+        CONSTRAINT CK_StageProcessRun_Stage CHECK (Stage IN (
+            N'Discovered', N'UnderReview', N'Archived', N'Deleted', N'Excluded')),
+        CONSTRAINT CK_StageProcessRun_Status CHECK (Status IN (N'Succeeded', N'PartiallySucceeded', N'Failed'))
+    );
+END
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_StageProcessRun_Stage' AND object_id = OBJECT_ID(N'hk.StageProcessRun'))
+    CREATE INDEX IX_StageProcessRun_Stage ON hk.StageProcessRun (Stage, StartedUtc DESC);
 GO
 
 -- Allowed lifecycle transitions; enforced by hk.usp_TransitionStage.

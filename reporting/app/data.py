@@ -6,6 +6,7 @@ parameters; ORDER BY columns come from a fixed whitelist.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -21,12 +22,15 @@ VIEW_NAMES = (
     "vw_RuleFindings",
     "vw_ObjectHistory",
     "vw_ScriptTestSummary",
+    "vw_RuleRunResult",
+    "vw_ArchiveRecord",
+    "vw_StageProcessRun",
 )
 
 OBJECT_COLUMNS = (
     "ObjectKey", "ObjectType", "ObjectId", "ObjectName", "SiteCode", "ContentSource",
     "SizeBytes", "FirstDiscoveredUtc", "LastSeenUtc", "LifecycleStage", "StageChangedUtc",
-    "OpenFindingCount", "RuleNames", "LastArchivedUtc",
+    "OpenFindingCount", "RuleNames", "LastArchivedUtc", "IsProtected", "ProtectionNote",
 )
 RUN_COLUMNS = (
     "RunId", "SiteCode", "SourceServer", "StartedUtc", "CompletedUtc", "DurationSeconds",
@@ -37,6 +41,10 @@ RULE_COLUMNS = (
     "LastRunUtc", "LastRunStatus",
 )
 HISTORY_COLUMNS = ("ObjectKey", "EventId", "EventUtc", "FromStage", "ToStage", "Actor", "Source", "Notes")
+STAGE_RUN_COLUMNS = (
+    "StageRunId", "Stage", "ProcessName", "CollectionRunId", "StartedUtc", "CompletedUtc", "DurationSeconds",
+    "Status", "Actor", "ObjectsProcessed", "ObjectsFailed", "Notes",
+)
 TEST_COLUMNS = ("ScriptName", "Category", "Passed", "Failed", "Skipped", "LastExecutedUtc")
 
 # Public sort key -> SQL column. Anything else falls back to the default.
@@ -83,6 +91,7 @@ class ObjectQuery:
     object_type: str | None = None
     rule: str | None = None
     search: str | None = None
+    protected: bool = False
     sort: str = DEFAULT_SORT
     direction: str = DEFAULT_DIRECTION
     page: int = 1
@@ -93,6 +102,7 @@ class ObjectQuery:
         self.object_type = (self.object_type or "").strip() or None
         self.rule = (self.rule or "").strip() or None
         self.search = (self.search or "").strip()[:200] or None
+        self.protected = str(self.protected).strip().lower() in ("1", "true", "yes", "on")
         if self.sort not in OBJECT_SORTS:
             self.sort = DEFAULT_SORT
         self.direction = "asc" if str(self.direction).lower() == "asc" else "desc"
@@ -146,6 +156,8 @@ def build_object_filter(q: ObjectQuery, fixed_stage: str | None = None) -> tuple
         like = f"%{escape_like(q.search)}%"
         clauses.append("(ObjectName LIKE ? OR ObjectId LIKE ? OR ContentSource LIKE ?)")
         params.extend([like, like, like])
+    if q.protected:
+        clauses.append("IsProtected = 1")
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     return where, params
 
@@ -217,7 +229,7 @@ class SqlRepository:
     # -- dashboard --------------------------------------------------------
     def lifecycle_summary(self) -> list[dict]:
         return self._query(
-            "SELECT LifecycleStage, ObjectType, ObjectCount, TotalSizeBytes FROM hk.vw_LifecycleSummary"
+            "SELECT LifecycleStage, ObjectType, ObjectCount, TotalSizeBytes, ProtectedCount FROM hk.vw_LifecycleSummary"
         )
 
     def run_history(self, limit: int = 50) -> list[dict]:
@@ -238,6 +250,57 @@ class SqlRepository:
     def script_tests(self) -> list[dict]:
         cols = ", ".join(TEST_COLUMNS)
         return self._query(f"SELECT {cols} FROM hk.vw_ScriptTestSummary ORDER BY Category, ScriptName")
+
+    # -- work queue -------------------------------------------------------
+    def stage_activity(self, limit_per_stage: int) -> list[dict]:
+        cols = ", ".join(HISTORY_COLUMNS)
+        return self._query(
+            f"WITH recent AS (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY ToStage "
+            "ORDER BY EventUtc DESC, EventId DESC) AS rn FROM hk.vw_ObjectHistory) "
+            f"SELECT {cols} FROM recent WHERE rn <= ? ORDER BY EventUtc DESC, EventId DESC",
+            [limit_per_stage],
+        )
+
+    def stage_runs(self, limit_per_stage: int) -> list[dict]:
+        cols = ", ".join(STAGE_RUN_COLUMNS)
+        return self._query(
+            f"WITH recent AS (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY Stage "
+            "ORDER BY StartedUtc DESC, StageRunId DESC) AS rn FROM hk.vw_StageProcessRun) "
+            f"SELECT {cols} FROM recent WHERE rn <= ? ORDER BY StartedUtc DESC, StageRunId DESC",
+            [limit_per_stage],
+        )
+
+    def scan_diagnostics(self, limit: int) -> list[dict]:
+        return self._query(
+            "SELECT TOP (?) RunId, RuleId, RuleName, CompletedUtc, Status, ErrorMessage "
+            "FROM hk.vw_RuleRunResult WHERE ErrorMessage <> N'' OR Status = N'Failed' "
+            "ORDER BY RunId DESC, CompletedUtc DESC, RuleId",
+            [limit],
+        )
+
+    def archive_exceptions(self, limit: int) -> list[dict]:
+        snapshots = self._query(
+            "SELECT TOP (?) a.ArchiveId, a.ObjectKey, a.ArchivedUtc, a.ArchivedBy, "
+            "snapshot.WarningMessage, snapshot.SectionErrors FROM hk.vw_ArchiveRecord AS a "
+            "CROSS APPLY OPENJSON(a.MetadataJson) WITH (WarningMessage nvarchar(max) '$.warning', "
+            "SectionErrors nvarchar(max) '$.errors' AS JSON) AS snapshot "
+            "WHERE snapshot.WarningMessage <> N'' OR (LEFT(snapshot.SectionErrors, 1) = N'{' AND "
+            "EXISTS (SELECT 1 FROM OPENJSON(snapshot.SectionErrors) AS e WHERE e.type = 1)) "
+            "ORDER BY a.ArchivedUtc DESC, a.ArchiveId DESC",
+            [limit],
+        )
+        issues = []
+        for snapshot in snapshots:
+            warning = snapshot.pop("WarningMessage")
+            errors = json.loads(snapshot.pop("SectionErrors") or "{}")
+            if warning:
+                issues.append(dict(snapshot, Section="Snapshot warning", Message=warning))
+            if isinstance(errors, dict):
+                issues.extend(dict(snapshot, Section=section, Message=message)
+                              for section, message in sorted(errors.items()) if isinstance(message, str))
+            if len(issues) >= limit:
+                break
+        return issues[:limit]
 
     # -- discovery --------------------------------------------------------
     def rules(self) -> list[dict]:

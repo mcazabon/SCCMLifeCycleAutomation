@@ -1,4 +1,4 @@
-# ConfigMgr Housekeeping – reporting site
+# SCCM Lifecycle Automation – reporting site
 
 A small local website that shows how unused and legacy ConfigMgr objects move through the
 housekeeping lifecycle:
@@ -13,6 +13,8 @@ The site reads the `ConfigMgrHousekeeping` database (schema `hk`, see
 [database\CONTRACT.md](database/CONTRACT.md)). It does **not** connect to the ConfigMgr site
 database (`CM_CAS`) and it never deletes anything. Deletion is done by an administrator with the
 scripts in `PowerShell Scripts\`; the collector then reconciles removed objects as **Deleted**.
+See the [staged PowerShell execution commands](../README.housekeeping.md#run-the-housekeeping-lifecycle-in-stages)
+for discovery, archival, deletion previews, and reconciliation.
 
 ## Lifecycle model
 
@@ -34,19 +36,88 @@ Archiving from the site passes `@MetadataJson = NULL`, so the proc stores a snap
 row. For a fuller ConfigMgr metadata snapshot, run
 `python -m collector archive "<ObjectKey>" --actor "<you>"` from `reporting\`.
 
+### RETIRED_ prefix
+
+When `python -m collector archive` succeeds, it renames the object in ConfigMgr by adding the
+`RETIRED_` prefix (for example, `Legacy Viewer` becomes `RETIRED_Legacy Viewer`) and stores the new
+name in `hk.ManagedObject`, so Archive exports match ConfigMgr. The rename runs
+`PowerShell Scripts\Rename-CMArchivedObject.ps1` through `powershell.exe`, so the account needs the
+ConfigMgr console and rights to modify the object. Pass `--no-rename` to skip it.
+
+The site has no ConfigMgr access, so objects archived on the website are renamed by
+`python -m collector retire` (or `Invoke-CMHousekeepingLifecycle.ps1 -Stage Retire`). It renames
+every Archived object whose name does not yet start with `RETIRED_`; `--object "<ObjectKey>"` limits it
+to one object and retries a failed rename. Names that already have the prefix (any case) are left
+unchanged. Deployments have no editable name and are skipped. A rename failure, such as a name
+longer than the ConfigMgr limit or one that is already in use, does not undo the archive. It is
+recorded as a **PartiallySucceeded** or **Failed** run under *Retire rename (RETIRED_ prefix)* or the archive run.
+
 ## Pages
 
 | Page | URL | Content |
 |---|---|---|
-| Dashboard | `/` | Stage pipeline, objects by type, reclaimable size, latest collection run, 90-day timeline, script test health |
+| Dashboard | `/` | Stage pipeline, objects by type, protected count, pie charts per object type, reclaimable size, latest collection run, 90-day timeline, script test health |
+| Work Queue | `/work-queue` | Current stage counts and links, recent process runs and stage transitions, deletion audits, scan warnings, archive exceptions, and protected objects |
 | Discovery | `/discovery` | Discovery rules with open findings and run history; `/discovery/rules/<id>` lists objects per rule |
-| Objects | `/objects` | Filter by stage, type, rule and text; sort and page. `/objects/<ObjectKey>` shows details, history and actions |
+| Objects | `/objects` | Filter by stage, type, rule, protection and text; sort and page. `/objects/<ObjectKey>` shows details, history and actions |
 | Archive | `/archive` | Archived objects waiting for deletion, grouped by the matching deletion script, with CSV export |
 | Deletion | `/deletion` | Objects reconciled as deleted, with dates and reclaimed size |
 | Testing | `/testing` | Pester results from `hk.vw_ScriptTestSummary` |
 | Health | `/health` | JSON: `200` when the database is reachable (`status` is `ok` or `degraded` if views are missing), `503` when it is not |
 
 If the database or its views are not available, every page still loads and shows a banner.
+
+### Work Queue
+
+The Work Queue is read-only. The stage cards open the filtered object lists. **Process runs by
+stage** lists up to 20 recent process runs for each lifecycle stage from `hk.vw_StageProcessRun`,
+together with the recent transitions into that stage:
+
+| Stage | Process run recorded by |
+|---|---|
+| Discovered | `python -m collector discover` (discovery scan) |
+| Under review | `python -m collector archive --review-first` |
+| Archived | `python -m collector archive` (every attempt, including refused or failed ones) and `python -m collector retire` (*Retire rename (RETIRED_ prefix)*) |
+| Deleted | Deletion reconciliation inside `python -m collector discover` |
+| Excluded | None; exclusions and restores are manual site actions, shown as transitions |
+
+Review and archive actions taken on the website are shown as transitions, not process runs. The
+section also lists up to 20 collection runs; their notes include run-level and reconciliation
+diagnostics. Databases deployed before `hk.vw_StageProcessRun` existed show the process runs as
+unavailable until the database scripts are re-applied.
+
+Deletion audits are the recorded transitions to **Deleted**. They do not prove which script ran
+or whether content files were removed. Scan warnings include diagnostics from successful as well
+as failed rules. Archive exceptions show warnings and section errors captured in stored metadata
+snapshots, followed by archive runs that failed or completed with issues.
+
+### Dashboard pie charts
+
+**Lifecycle status by object type** shows one pie each for Collections, Task sequences, Packages
+and Applications, with a slice per lifecycle stage (Discovered, Under review, Archived, Deleted,
+Excluded) and a **Protected** slice. Protected objects are counted in the Protected slice instead of
+their stage; Deleted objects always stay in Deleted. Legend entries link to the filtered object list.
+
+### Protected objects (SkipAutomationRemoval bypass)
+
+Owners mark an object to be left alone by putting `SkipAutomationRemoval` (any case) in its
+ConfigMgr comment or description:
+
+| Object type | ConfigMgr field read by the collector |
+|---|---|
+| Collection | Comment (`v_Collections.CollectionComment`) |
+| Task sequence, package and other package types | Description (`v_Package.Description`) |
+| Application | Administrator comments (`v_LocalizedCIProperties.Description`, any locale) |
+
+`python -m collector discover` captures the flag for every object a rule returns, and refreshes
+it for every other tracked object that is not Deleted. The comment is stored in
+`hk.ManagedObject.ProtectionNote`. If a lookup fails, the flag is left unchanged and the run notes
+say so. The site shows a **Protected** badge and the captured comment on object lists, the object
+page, the Work Queue (**Protected objects**) and the dashboard, and `/objects?protected=1` lists
+them. The site disables Review and Archive actions for Protected objects, and the server rejects
+direct requests for those transitions. Manual Exclude and Restore actions remain available.
+The protection flag is not enforced by `collector archive` or the deletion scripts; verify the
+Protected badge before running those tools.
 
 ### Archive CSV and the deletion scripts
 
@@ -86,21 +157,24 @@ py -3.11 -m venv .venv                     # skipped by run-site.ps1 if it exist
 ## Run
 
 ```powershell
-.\run-site.ps1                 # http://127.0.0.1:5080/; set HK_DB_CONN first
+.\run-site.ps1                 # http://127.0.0.1:5080/; connects to neo\neosql
 .\run-site.ps1 -Port 8080
 .\run-site.ps1 -Demo           # in-memory sample data, no SQL Server needed
 ```
 
 `run-site.ps1` creates the venv if needed, installs `requirements.txt`, and runs
 `python -m app` (waitress). Stop it with Ctrl+C.
-For live data, set `HK_DB_CONN` or pass `-ConnectionString` with your reporting
-SQL instance. The server below is a placeholder.
+By default, the launcher connects to `ConfigMgrHousekeeping` on `neo\neosql`
+using the Windows identity running PowerShell. To use a different instance,
+set `HK_DB_CONN` or pass `-ConnectionString` (which takes precedence).
+Restart the site after changing the connection. If you run `python -m app`
+directly instead of using the launcher, set `HK_DB_CONN` explicitly.
 
 ### Environment variables
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `HK_DB_CONN` | `Driver={ODBC Driver 18 for SQL Server};Server=reporting-sql.example\INSTANCE;Database=ConfigMgrHousekeeping;Trusted_Connection=yes;TrustServerCertificate=yes;` | pyodbc connection string. A `CM_*` database is refused. |
+| `HK_DB_CONN` | `Driver={ODBC Driver 18 for SQL Server};Server=neo\neosql;Database=ConfigMgrHousekeeping;Trusted_Connection=yes;TrustServerCertificate=yes;` (via launcher) | pyodbc connection string. A `CM_*` database is refused. |
 | `HK_HOST` | `127.0.0.1` | Bind address. The site has no login, so keep it on localhost. |
 | `HK_PORT` | `5080` | Port |
 | `HK_SECRET_KEY` | random at startup | Session and CSRF signing key. Set it to keep sessions across restarts. |

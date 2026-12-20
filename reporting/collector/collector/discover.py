@@ -1,6 +1,7 @@
 """`python -m collector discover` – run rules, upsert objects/findings, reconcile."""
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import time
 from collections import defaultdict
@@ -10,7 +11,7 @@ from typing import Any
 
 from .cmqueries import EXISTENCE_SQL, Enricher
 from .config import Settings
-from .db import CmReader, HkDb, dumps
+from .db import CmReader, HkDb, dumps, utc_now
 from .lifecycle import should_reconcile_as_deleted
 from .mapping import MappedObject, map_rows
 from .rules import get_spec
@@ -18,6 +19,17 @@ from .rules import get_spec
 log = logging.getLogger("collector.discover")
 
 RECONCILE_ACTOR = "collector-reconciliation"
+DISCOVERY_PROCESS = "Discovery scan (collector discover)"
+RECONCILE_PROCESS = "Deletion reconciliation (collector discover)"
+RECONCILE_MARK_FAILED = "Reconcile: failed to mark"
+
+
+def reconcile_status(deleted: int, mark_failures: int, note_count: int) -> str:
+    if note_count == 0:
+        return "Succeeded"
+    if mark_failures and not deleted:
+        return "Failed"
+    return "PartiallySucceeded"
 
 
 @dataclass
@@ -80,6 +92,7 @@ def collect_rule(cm: CmReader, rule: dict[str, Any], settings: Settings,
             out.warnings.append(f"{skipped} row(s) without an identifier skipped")
         for o in objects:
             enricher.enrich(o)
+            enricher.protect(o)
         out.objects = len(objects)
         out.status = "Succeeded"
     except Exception as exc:  # rule failures are recorded, never fatal
@@ -96,9 +109,9 @@ def write_rule(hk: HkDb, run_id: int, out: RuleOutcome, objects: list[MappedObje
             for o in objects:
                 res = hk.execute(
                     "EXEC hk.usp_UpsertDiscoveredObject @ObjectType=?, @ObjectId=?, @ObjectName=?, @SiteCode=?, "
-                    "@ContentSource=?, @SizeBytes=?, @Actor=?, @RuleName=?",
+                    "@ContentSource=?, @SizeBytes=?, @Actor=?, @RuleName=?, @IsProtected=?, @ProtectionNote=?",
                     [o.object_type, o.object_id, o.object_name, o.site_code, o.content_source,
-                     o.size_bytes, actor, out.rule_name])
+                     o.size_bytes, actor, out.rule_name, o.is_protected, o.protection_note])
                 if res and res[0].get("IsNew"):
                     out.new_objects += 1
                 hk.execute(
@@ -123,6 +136,39 @@ def _insert_rule_result(hk: HkDb, run_id: int, out: RuleOutcome) -> None:
         "INSERT hk.RuleRunResult (RunId, RuleId, Status, RawRowCount, ObjectCount, DurationMs, ErrorMessage) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
         [run_id, out.rule_id, out.status, out.raw_rows, out.objects, out.duration_ms, err])
+
+
+def refresh_protection(hk: HkDb, enricher: Enricher, skip_keys: set[str]) -> tuple[int, int, list[str]]:
+    """Re-read SkipAutomationRemoval for tracked objects that no rule returned this run.
+
+    Keeps the Protected flag current for objects already under review/archived.
+    Returns (checked, protected, notes). Never raises.
+    """
+    notes: list[str] = []
+    checked = protected = 0
+    try:
+        rows = hk.query("SELECT ObjectKey, ObjectType, ObjectId, IsProtected, ProtectionNote FROM hk.ManagedObject "
+                        "WHERE LifecycleStage <> N'Deleted'")
+        hk.commit()
+        for row in rows:
+            if row["ObjectKey"] in skip_keys:
+                continue
+            flag, note = enricher.protection(row["ObjectType"], row["ObjectId"])
+            if flag is None:
+                continue
+            checked += 1
+            protected += flag
+            hk.execute(
+                "UPDATE hk.ManagedObject SET IsProtected = ?, ProtectionNote = ?, "
+                "ProtectionCheckedUtc = SYSUTCDATETIME() WHERE ObjectKey = ?",
+                [flag, note, row["ObjectKey"]])
+            if flag != bool(row.get("IsProtected")):
+                log.info("Protection %s: %s", "set" if flag else "cleared", row["ObjectKey"])
+        hk.commit()
+    except Exception as exc:
+        hk.rollback()
+        notes.append(f"Protection refresh failed: {type(exc).__name__}: {exc}")
+    return checked, protected, notes
 
 
 def reconcile(hk: HkDb, cm: CmReader, run_id: int, settings: Settings) -> tuple[list[str], list[str]]:
@@ -164,7 +210,7 @@ def reconcile(hk: HkDb, cm: CmReader, run_id: int, settings: Settings) -> tuple[
                 deleted.append(row["ObjectKey"])
             except Exception as exc:
                 hk.rollback()
-                notes.append(f"Reconcile: failed to mark {row['ObjectKey']} Deleted: {exc}")
+                notes.append(f"{RECONCILE_MARK_FAILED} {row['ObjectKey']} Deleted: {exc}")
     return deleted, notes
 
 
@@ -183,6 +229,12 @@ def run_discover(settings: Settings) -> int:
         succeeded = failed = 0
         status = "Failed"
         cm: CmReader | None = None
+        discovery_started = utc_now()
+        discovery_recorded = False
+        reconcile_started: dt.datetime | None = None
+        found_keys: set[str] = set()
+        protected_found: dict[str, bool] = {}
+        new_objects = 0
         try:
             try:
                 cm = CmReader(settings.cm_conn)
@@ -198,6 +250,9 @@ def run_discover(settings: Settings) -> int:
                 write_rule(hk, run_id, out, objects, settings.actor)
                 if out.status == "Succeeded":
                     succeeded += 1
+                    found_keys.update(o.object_key for o in objects)
+                    protected_found.update((o.object_key, bool(o.is_protected)) for o in objects)
+                    new_objects += out.new_objects
                     log.info("  OK   %-90s raw=%-4s objects=%-4s new=%-4s %dms%s", out.rule_name, out.raw_rows,
                              out.objects, out.new_objects, out.duration_ms,
                              f"  ({'; '.join(out.warnings)})" if out.warnings else "")
@@ -207,14 +262,32 @@ def run_discover(settings: Settings) -> int:
                     failed += 1
                     log.warning("  FAIL %-90s %s", out.rule_name, out.error)
                     notes.append(f"FAILED {out.rule_name}: {out.error}")
+            _, sweep_protected, pnotes = refresh_protection(hk, enricher, found_keys)
+            notes.extend(pnotes)
+            found_protected = sum(protected_found.values())
+            notes.append(f"Protected (SkipAutomationRemoval): {found_protected + sweep_protected} object(s).")
             for group, err in enricher.errors.items():
                 notes.append(f"Enrichment '{group}' unavailable: {err}")
+            status = run_status(succeeded, failed)
+            hk.record_stage_run(
+                "Discovered", DISCOVERY_PROCESS, settings.actor, discovery_started, status,
+                processed=len(found_keys), collection_run_id=run_id,
+                notes=f"Rules ok={succeeded} failed={failed}; {len(found_keys)} object(s) found, "
+                      f"{new_objects} newly discovered.")
+            discovery_recorded = True
 
+            reconcile_started = utc_now()
             deleted, rnotes = reconcile(hk, cm, run_id, settings)
             notes.extend(rnotes)
             notes.append(f"Reconciliation: {len(deleted)} Archived object(s) marked Deleted.")
             log.info("Reconciliation: %d object(s) marked Deleted %s", len(deleted), deleted or "")
-            status = run_status(succeeded, failed)
+            mark_failures = sum(1 for n in rnotes if n.startswith(RECONCILE_MARK_FAILED))
+            hk.record_stage_run(
+                "Deleted", RECONCILE_PROCESS, RECONCILE_ACTOR, reconcile_started,
+                reconcile_status(len(deleted), mark_failures, len(rnotes)),
+                processed=len(deleted), failed=mark_failures, collection_run_id=run_id,
+                notes="\n".join(rnotes + [notes[-1]]))
+            reconcile_started = None
             if not rules:
                 notes.append("No enabled rules.")
             return {"Succeeded": 0, "PartiallySucceeded": 2}.get(status, 1)
@@ -232,6 +305,13 @@ def run_discover(settings: Settings) -> int:
                 hk.commit()
             except Exception as exc:  # pragma: no cover
                 log.error("Could not complete run %s: %s", run_id, exc)
+            if not discovery_recorded:
+                hk.record_stage_run("Discovered", DISCOVERY_PROCESS, settings.actor, discovery_started, "Failed",
+                                    processed=len(found_keys), collection_run_id=run_id,
+                                    notes="\n".join(notes) or None)
+            if reconcile_started is not None:
+                hk.record_stage_run("Deleted", RECONCILE_PROCESS, RECONCILE_ACTOR, reconcile_started, "Failed",
+                                    collection_run_id=run_id, notes=notes[-1] if notes else None)
             log.info("Run %s completed: %s (rules ok=%d failed=%d)", run_id, status, succeeded, failed)
     finally:
         hk.close()

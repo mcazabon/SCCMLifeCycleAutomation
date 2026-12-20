@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import object_table, pager %}
 {% block title %}Objects{% endblock %}
-{% set base_args = {'stage': query.stage or '', 'type': query.object_type or '', 'rule': query.rule or '', 'q': query.search or '', 'sort': query.sort, 'dir': query.direction} %}
+{% set base_args = {'stage': query.stage or '', 'type': query.object_type or '', 'rule': query.rule or '', 'q': query.search or '', 'protected': '1' if query.protected else '', 'sort': query.sort, 'dir': query.direction} %}
 {% macro sort_link(key, label) -%}
   {% set active = query.sort == key %}
   {% set next_dir = 'asc' if (active and query.direction == 'desc') or (not active and key in ('name','type','id','site','stage')) else 'desc' %}
@@ -29,6 +29,12 @@
       <option value="">All rules</option>
       {% for r in rule_names %}<option value="{{ r }}" {{ 'selected' if query.rule == r }}>{{ r }}</option>{% endfor %}
       {% if query.rule and query.rule not in rule_names %}<option value="{{ query.rule }}" selected>{{ query.rule }}</option>{% endif %}
+    </select>
+  </label>
+  <label>Protected
+    <select name="protected">
+      <option value="">All objects</option>
+      <option value="1" {{ 'selected' if query.protected }}>Protected only</option>
     </select>
   </label>
   <input type="hidden" name="sort" value="{{ query.sort }}">

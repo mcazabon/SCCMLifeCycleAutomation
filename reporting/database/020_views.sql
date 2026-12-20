@@ -40,7 +40,8 @@ SELECT
     m.LifecycleStage,
     m.ObjectType,
     CAST(COUNT(*) AS int)                          AS ObjectCount,
-    CAST(ISNULL(SUM(m.SizeBytes), 0) AS bigint)    AS TotalSizeBytes
+    CAST(ISNULL(SUM(m.SizeBytes), 0) AS bigint)    AS TotalSizeBytes,
+    CAST(SUM(CASE WHEN m.IsProtected = 1 THEN 1 ELSE 0 END) AS int) AS ProtectedCount
 FROM hk.ManagedObject m
 GROUP BY m.LifecycleStage, m.ObjectType;
 GO
@@ -68,7 +69,10 @@ SELECT
     la.LastArchivedUtc,
     CAST(CASE WHEN m.LifecycleStage <> N'Deleted'
                AND lr.StartedUtc IS NOT NULL
-               AND m.LastSeenUtc < lr.StartedUtc THEN 1 ELSE 0 END AS bit) AS IsMissingFromSource
+               AND m.LastSeenUtc < lr.StartedUtc THEN 1 ELSE 0 END AS bit) AS IsMissingFromSource,
+    m.IsProtected,
+    m.ProtectionNote,
+    m.ProtectionCheckedUtc
 FROM hk.ManagedObject m
 OUTER APPLY (
     SELECT COUNT(DISTINCT c.RuleId) AS OpenFindingCount
@@ -234,6 +238,27 @@ CREATE OR ALTER VIEW hk.vw_ArchiveRecord
 AS
 SELECT a.ArchiveId, a.ObjectKey, a.ArchivedUtc, a.ArchivedBy, a.ContentSourcePath, a.MetadataJson
 FROM hk.ArchiveRecord a;
+GO
+
+/* ---------------------------------------------------------------------------
+   Additive: lifecycle stage process runs (Work Queue).
+--------------------------------------------------------------------------- */
+CREATE OR ALTER VIEW hk.vw_StageProcessRun
+AS
+SELECT
+    s.StageRunId,
+    s.Stage,
+    s.ProcessName,
+    s.CollectionRunId,
+    s.StartedUtc,
+    s.CompletedUtc,
+    DATEDIFF(second, s.StartedUtc, s.CompletedUtc) AS DurationSeconds,
+    s.Status,
+    s.Actor,
+    s.ObjectsProcessed,
+    s.ObjectsFailed,
+    s.Notes
+FROM hk.StageProcessRun s;
 GO
 
 /* ---------------------------------------------------------------------------

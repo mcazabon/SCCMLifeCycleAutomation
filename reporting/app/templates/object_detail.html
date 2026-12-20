@@ -1,17 +1,22 @@
 {% extends "base.html" %}
-{% from "_macros.html" import stage_badge %}
+{% from "_macros.html" import stage_badge, protected_badge %}
 {% block title %}{{ obj.ObjectName if obj else 'Object' }}{% endblock %}
 {% block content %}
 <p class="crumbs"><a href="{{ url_for('main.objects') }}">Objects</a> › Detail</p>
 {% if obj %}
 <div class="title-row">
   <h1>{{ obj.ObjectName or '(unnamed)' }}</h1>
-  {{ stage_badge(obj.LifecycleStage) }}
+  {{ stage_badge(obj.LifecycleStage) }}{{ protected_badge(obj) }}
 </div>
+{% if obj.IsProtected %}
+<p class="note protected-note">Protected: the ConfigMgr comment/description contains <code>SkipAutomationRemoval</code>.
+  Review the owner's note. Review and archive actions are unavailable until the marker is removed and discovery is rerun.</p>
+{% endif %}
 <dl class="facts">
   <div><dt>Object type</dt><dd>{{ obj.ObjectType }}</dd></div>
   <div><dt>Object ID</dt><dd class="mono">{{ obj.ObjectId }}</dd></div>
   <div><dt>Site</dt><dd>{{ obj.SiteCode }}</dd></div>
+  <div><dt>Protection</dt><dd>{{ 'Protected' if obj.IsProtected else 'Not protected' }}</dd></div>
   <div><dt>Size</dt><dd>{{ obj.SizeBytes | bytes }}</dd></div>
   <div><dt>First discovered (UTC)</dt><dd>{{ obj.FirstDiscoveredUtc | dt }}</dd></div>
   <div><dt>Last seen in ConfigMgr (UTC)</dt><dd>{{ obj.LastSeenUtc | dt }}</dd></div>
@@ -20,6 +25,7 @@
   <div><dt>Open findings</dt><dd>{{ obj.OpenFindingCount | num }}</dd></div>
   <div class="wide"><dt>Rules</dt><dd>{{ obj.RuleNames or '—' }}</dd></div>
   <div class="wide"><dt>Content source</dt><dd class="mono">{{ obj.ContentSource or '—' }}</dd></div>
+  {% if obj.IsProtected %}<div class="wide"><dt>Protection note (ConfigMgr comment)</dt><dd>{{ obj.ProtectionNote or 'SkipAutomationRemoval' }}</dd></div>{% endif %}
   <div class="wide"><dt>Deletion script</dt><dd class="mono">{{ script or 'No deletion script in this repository for this type' }}</dd></div>
 </dl>
 
@@ -41,8 +47,9 @@
       {% for a in actions %}<li><strong>{{ a.label }}</strong> → {{ a.to_stage | stage_label }}: {{ a.description }}</li>{% endfor %}
     </ul>
     {% if actions | selectattr('name', 'equalto', 'archive') | list %}
-      <p class="note small">Archiving from the site stores a snapshot of the housekeeping row only. For a richer
-        ConfigMgr metadata snapshot, run from <code>reporting\</code>:
+      <p class="note small">Archiving from the site stores a snapshot of the housekeeping row only and does not
+        rename the object in ConfigMgr. For a richer ConfigMgr metadata snapshot and the <code>RETIRED_</code> name
+        prefix, run from <code>reporting\</code>:
         <code>python -m collector archive "{{ obj.ObjectKey }}" --actor "{{ current_actor }}"</code></p>
     {% endif %}
     <p class="muted small">Changes are recorded as <strong>{{ current_actor }}</strong>.</p>
@@ -53,6 +60,10 @@
     <p class="muted">No actions are available from this stage.</p>
   {% endif %}
   {% if obj.LifecycleStage == 'Archived' %}
+    {% if not (obj.ObjectName or '').upper().startswith('RETIRED_') %}
+    <p class="note small">Not yet renamed with the <code>RETIRED_</code> prefix in ConfigMgr. Run from <code>reporting\</code>:
+      <code>python -m collector retire --object "{{ obj.ObjectKey }}"</code></p>
+    {% endif %}
     <p class="note small">Archived objects are awaiting deletion by an administrator using
       <code>{{ script or 'the ConfigMgr console' }}</code>. The site never deletes anything.
       See the <a href="{{ url_for('main.archive') }}">Archive</a> page for a CSV export.</p>

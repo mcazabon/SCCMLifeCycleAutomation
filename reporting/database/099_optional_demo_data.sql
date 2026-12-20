@@ -14,6 +14,7 @@ GO
 DELETE f FROM hk.DiscoveryFinding f WHERE f.ObjectKey LIKE N'%:DEMO-%';
 DELETE r FROM hk.RuleRunResult r JOIN hk.CollectionRun c ON c.RunId = r.RunId WHERE c.SourceServer = N'DEMO';
 DELETE f FROM hk.DiscoveryFinding f JOIN hk.CollectionRun c ON c.RunId = f.RunId WHERE c.SourceServer = N'DEMO';
+DELETE s FROM hk.StageProcessRun s JOIN hk.CollectionRun c ON c.RunId = s.CollectionRunId WHERE c.SourceServer = N'DEMO';
 DELETE FROM hk.CollectionRun WHERE SourceServer = N'DEMO';
 DELETE FROM hk.ArchiveRecord  WHERE ObjectKey LIKE N'%:DEMO-%';
 DELETE FROM hk.LifecycleEvent WHERE ObjectKey LIKE N'%:DEMO-%';

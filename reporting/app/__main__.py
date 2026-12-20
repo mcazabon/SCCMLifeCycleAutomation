@@ -23,7 +23,7 @@ def main() -> None:
     if host not in ("127.0.0.1", "localhost", "::1"):
         logging.getLogger(__name__).warning(
             "Binding to %s exposes the site beyond this machine; there is no authentication layer.", host)
-    logging.getLogger(__name__).info("ConfigMgr Housekeeping site on http://%s:%s/", host, port)
+    logging.getLogger(__name__).info("SCCM Lifecycle Automation site on http://%s:%s/", host, port)
     serve(app, host=host, port=port, threads=8, ident="hk-reporting")
 
 

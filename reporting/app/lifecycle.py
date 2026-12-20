@@ -25,6 +25,11 @@ STAGE_LABELS = {
     EXCLUDED: "Excluded",
 }
 
+# Not a lifecycle stage: a status reported for objects whose ConfigMgr comment/description
+# contains SkipAutomationRemoval (captured by the collector).
+PROTECTED = "Protected"
+PROTECTION_MARKER = "SkipAutomationRemoval"
+
 
 @dataclass(frozen=True)
 class Action:
@@ -46,6 +51,7 @@ RESTORE = Action("restore", "Return to Discovered", DISCOVERED, "Manual", "secon
                  "Remove the exclusion so discovery rules can propose it again.")
 
 ACTIONS = {a.name: a for a in (REVIEW, ARCHIVE, EXCLUDE, RESTORE)}
+BLOCKED_WHEN_PROTECTED = frozenset((REVIEW.name, ARCHIVE.name))
 
 # Transitions the site is allowed to request, keyed by current stage.
 # There is intentionally no path to DELETED.
@@ -58,13 +64,16 @@ ALLOWED_ACTIONS: dict[str, tuple[Action, ...]] = {
 }
 
 
-def allowed_actions(stage: str | None) -> tuple[Action, ...]:
-    return ALLOWED_ACTIONS.get(stage or "", ())
+def allowed_actions(stage: str | None, protected: bool = False) -> tuple[Action, ...]:
+    actions = ALLOWED_ACTIONS.get(stage or "", ())
+    if protected:
+        return tuple(action for action in actions if action.name not in BLOCKED_WHEN_PROTECTED)
+    return actions
 
 
-def resolve_action(stage: str | None, action_name: str | None) -> Action | None:
+def resolve_action(stage: str | None, action_name: str | None, protected: bool = False) -> Action | None:
     """Return the action if it is permitted from ``stage``; otherwise None."""
-    for action in allowed_actions(stage):
+    for action in allowed_actions(stage, protected):
         if action.name == action_name:
             return action
     return None

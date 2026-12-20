@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Dashboard{% endblock %} · ConfigMgr Housekeeping</title>
+  <title>{% block title %}Dashboard{% endblock %} · SCCM Lifecycle Automation</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='site.css') }}">
   <link rel="icon" href="data:,">
 </head>
@@ -13,12 +13,13 @@
     <span class="logo" aria-hidden="true">
       <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 6h16M4 12h10M4 18h6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/></svg>
     </span>
-    <a href="{{ url_for('main.dashboard') }}">ConfigMgr Housekeeping</a>
+    <a href="{{ url_for('main.dashboard') }}">SCCM Lifecycle Automation</a>
     <span class="subtitle">Discovery → Archive → Deletion</span>
   </div>
   {% set ep = request.endpoint or '' %}
   <nav>
     <a href="{{ url_for('main.dashboard') }}" class="{{ 'active' if ep == 'main.dashboard' }}">Dashboard</a>
+    <a href="{{ url_for('main.work_queue') }}"{% if ep == 'main.work_queue' %} class="active" aria-current="page"{% endif %}>Work Queue</a>
     <a href="{{ url_for('main.discovery') }}" class="{{ 'active' if ep in ('main.discovery', 'main.rule_detail') }}">Discovery</a>
     <a href="{{ url_for('main.objects') }}" class="{{ 'active' if ep in ('main.objects', 'main.object_detail') }}">Objects</a>
     <a href="{{ url_for('main.archive') }}" class="{{ 'active' if ep == 'main.archive' }}">Archive</a>

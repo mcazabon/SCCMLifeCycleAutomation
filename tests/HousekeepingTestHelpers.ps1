@@ -71,7 +71,7 @@ $script:HKSafeCommands = @(
     'Write-Error', 'Write-Warning', 'Write-Verbose', 'Write-Output', 'Write-Debug',
     'Where-Object', 'Where', '?', 'Select-Object', 'Select', 'ForEach-Object', '%', 'foreach',
     'Sort-Object', 'Format-List', 'fl', 'Format-Table', 'ft', 'New-Object', 'Out-Null',
-    'Measure-Object', 'Out-String'
+    'Measure-Object', 'Out-String', 'ConvertTo-Json'
 )
 
 # Guard functions: defined (and overridden only by explicit mocks) for every command
@@ -90,6 +90,9 @@ $script:HKGuardNames = @(
     'Remove-CMConfigurationItem', 'Remove-CMDriverPackage', 'Remove-CMPackage', 'Remove-CMPackageDeployment',
     'Remove-CMTaskSequence', 'Remove-CMTaskSequenceDeployment', 'Remove-CMContentDistribution', 'Remove-CMDeployment',
     'Set-CMApplication', 'Set-CMPackage', 'Set-CMTaskSequence', 'Set-CMBaseline', 'New-CMApplicationDeployment', 'New-CMPackageDeployment',
+    'Get-CMCollection', 'Get-CMBootImage', 'Get-CMOperatingSystemImage', 'Get-CMOperatingSystemInstaller', 'Get-CMSoftwareUpdateGroup',
+    'Get-CMSoftwareUpdateDeploymentPackage', 'Set-CMDriverPackage', 'Set-CMCollection', 'Set-CMConfigurationItem', 'Set-CMBootImage',
+    'Set-CMOperatingSystemImage', 'Set-CMOperatingSystemInstaller', 'Set-CMSoftwareUpdateGroup', 'Set-CMSoftwareUpdateDeploymentPackage',
     'Start-CMContentDistribution', 'Invoke-CMContentRedistribution'
 )
 

@@ -1,12 +1,13 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Starts the ConfigMgr Housekeeping reporting site with waitress.
+    Starts the SCCM Lifecycle Automation reporting site with waitress.
 
 .DESCRIPTION
     Creates reporting\.venv with Python 3.11 if it is missing, installs
     requirements.txt, and serves the Flask app on http://127.0.0.1:5080/ by default.
-    The site reads only the ConfigMgrHousekeeping database (hk views) and never deletes anything.
+    By default, the site connects to ConfigMgrHousekeeping on neo\neosql using
+    the Windows identity running this script. It never deletes anything.
 
 .EXAMPLE
     .\run-site.ps1
@@ -41,10 +42,15 @@ if (-not $SkipInstall) {
 
 $env:HK_HOST = $BindAddress
 $env:HK_PORT = [string]$Port
-if ($ConnectionString) { $env:HK_DB_CONN = $ConnectionString }
+if (-not $Demo) {
+    if ([string]::IsNullOrWhiteSpace($ConnectionString)) {
+        $ConnectionString = 'Driver={ODBC Driver 18 for SQL Server};Server=neo\neosql;Database=ConfigMgrHousekeeping;Trusted_Connection=yes;TrustServerCertificate=yes;'
+    }
+    $env:HK_DB_CONN = $ConnectionString
+}
 if ($Demo) { $env:HK_DEMO = '1' } else { Remove-Item Env:\HK_DEMO -ErrorAction SilentlyContinue }
 
-Write-Host "Starting ConfigMgr Housekeeping site on http://${BindAddress}:${Port}/ (Ctrl+C to stop)"
+Write-Host "Starting SCCM Lifecycle Automation site on http://${BindAddress}:${Port}/ (Ctrl+C to stop)"
 Push-Location $root
 try {
     & $venvPython -m app

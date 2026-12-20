@@ -5,11 +5,11 @@ import pytest
 
 from app import lifecycle as lc
 from app.config import UnsafeConnectionString, check_connection_string
-from app.data import (ObjectQuery, SqlRepository, build_object_filter, build_order_by, escape_like,
+from app.data import (DataUnavailable, ObjectQuery, SqlRepository, build_object_filter, build_order_by, escape_like,
                       friendly_sql_error)
 from conftest import DownRepository, csrf_from, make_app
 
-PAGES = ["/", "/discovery", "/discovery/rules/1", "/objects", "/archive", "/deletion", "/testing"]
+PAGES = ["/", "/work-queue", "/discovery", "/discovery/rules/1", "/objects", "/archive", "/deletion", "/testing"]
 
 
 # ---------------------------------------------------------------- routing
@@ -18,8 +18,115 @@ PAGES = ["/", "/discovery", "/discovery/rules/1", "/objects", "/archive", "/dele
 def test_pages_render(client, url):
     resp = client.get(url)
     assert resp.status_code == 200
-    assert "ConfigMgr Housekeeping" in resp.get_data(as_text=True)
-    assert "Housekeeping database unavailable" not in resp.get_data(as_text=True)
+    html = resp.get_data(as_text=True)
+    assert "SCCM Lifecycle Automation" in html and "ConfigMgr Housekeeping" not in html
+    assert "Housekeeping database unavailable" not in html
+
+
+def test_work_queue_shows_stage_activity_and_diagnostics(client, repo):
+    repo.exceptions[0]["Message"] = "<snapshot error>"
+    html = client.get("/work-queue").get_data(as_text=True)
+    assert 'href="/work-queue" class="active" aria-current="page"' in html
+    assert all(f'href="/objects?stage={stage}"' in html for stage in lc.STAGES)
+    assert "Owner review started." in html and "Metadata snapshot captured." in html
+    assert "collector-reconciliation" in html.split('id="deletion-audits"')[1]
+    assert 'href="#run-2"' in html and 'id="run-2"' in html
+    assert "Query timed out." in html and "row without an identifier skipped." in html
+    assert "&lt;snapshot error&gt;" in html and "<snapshot error>" not in html
+    assert not repo.transitions
+
+
+def test_work_queue_lists_process_runs_per_stage(client, repo):
+    html = client.get("/work-queue").get_data(as_text=True)
+    section = lambda stage: html.split(f'id="stage-runs-{stage}"')[1].split("</details>")[0]
+    assert "Discovery scan (collector discover)" in section("Discovered")
+    assert "Review (collector archive --review-first)" in section("UnderReview")
+    assert "Metadata archive (collector archive)" in section("Archived")
+    assert "Deletion reconciliation (collector discover)" in section("Deleted")
+    assert "Exclusions and restores are manual site actions" in section("Excluded")
+    assert 'href="#run-2"' in section("Deleted")
+    archive_issues = html.split('id="archive-exceptions"')[1]
+    assert "refusing to archive" in archive_issues
+
+
+def test_work_queue_stage_runs_unavailable(client, repo, monkeypatch):
+    def missing_view(*_):
+        raise DataUnavailable("missing stage-run view", "schema")
+
+    monkeypatch.setattr(repo, "stage_runs", missing_view)
+    html = client.get("/work-queue").get_data(as_text=True)
+    assert "Stage process runs are unavailable." in html
+    assert "Archive runs are unavailable." in html
+    assert "Owner review started." in html
+
+
+def test_work_queue_distinguishes_empty_from_unavailable(client, repo, monkeypatch):
+    repo.history.clear()
+    repo.runs.clear()
+    repo.exceptions.clear()
+
+    def missing_view(*_):
+        raise DataUnavailable("missing rule-run view", "schema")
+
+    monkeypatch.setattr(repo, "scan_diagnostics", missing_view)
+    html = client.get("/work-queue").get_data(as_text=True)
+    assert "No collection runs recorded." in html
+    assert "No deletion audits recorded." in html
+    assert "No archive exceptions recorded." in html
+    assert "Scan warnings are unavailable." in html
+    assert "No scan warnings or failures recorded." not in html
+
+
+def test_dashboard_pie_charts_per_object_type(client):
+    html = client.get("/").get_data(as_text=True)
+    for label in ("Collections", "Task sequences", "Packages", "Applications"):
+        assert f">{label}</a></figcaption>" in html
+    ts = html.split('href="/objects?type=TaskSequence">Task sequences</a>')[1].split("</figure>")[0]
+    assert 'aria-label="Task sequences: 3 tracked, Discovered 1, Deleted 1, Protected 1"' in ts
+    assert 'href="/objects?type=TaskSequence&amp;protected=1"' in ts
+
+
+def test_pie_chart_counts_protected_outside_their_stage():
+    from app.views import pie_chart
+
+    rows = [{"ObjectType": "Collection", "LifecycleStage": "Discovered", "ObjectCount": 3, "ProtectedCount": 1},
+            {"ObjectType": "Collection", "LifecycleStage": "Deleted", "ObjectCount": 1, "ProtectedCount": 1},
+            {"ObjectType": "Package", "LifecycleStage": "Archived", "ObjectCount": 9, "ProtectedCount": 0}]
+    pie = pie_chart(rows, "Collection", "Collections")
+    assert pie["total"] == 4
+    assert [(s["key"], s["count"]) for s in pie["slices"]] == [("Discovered", 2), ("Deleted", 1), ("Protected", 1)]
+    single = pie_chart(rows, "Package", "Packages")
+    assert single["slices"] == [{"key": "Archived", "count": 9, "pct": 100.0, "path": None}]
+    assert pie_chart([], "Application", "Applications")["slices"] == []
+
+
+def test_protected_objects_are_reported(client):
+    html = client.get("/objects?protected=1").get_data(as_text=True)
+    assert "Windows 11 Bare Metal - Break Glass" in html and "DR - Recovery Servers" in html
+    assert "Windows 10 22H2 In-place Upgrade" not in html
+    detail = client.get("/objects/TaskSequence:CAS00041").get_data(as_text=True)
+    assert "break-glass rebuild, owner EUC" in detail and "stage-protected" in detail
+    queue = client.get("/work-queue").get_data(as_text=True).split('id="protected-objects"')[1]
+    assert "break-glass rebuild, owner EUC</td>" in queue and "BIOS Password Utility" in queue
+    assert queue.count("Needs attention") == 0
+
+
+def test_protected_filter_is_parameterised():
+    where, params = build_object_filter(ObjectQuery(protected="1", object_type="Package"))
+    assert where == " WHERE ObjectType = ? AND IsProtected = 1" and params == ["Package"]
+    assert ObjectQuery(protected="nope").protected is False
+
+
+def test_archive_exceptions_expand_saved_diagnostics_with_a_shared_limit(monkeypatch):
+    repo = SqlRepository("unused")
+    monkeypatch.setattr(repo, "_query", lambda sql, params: [
+        {"ArchiveId": 2, "WarningMessage": "Source object missing", "SectionErrors": '{"content":"Timeout"}'},
+        {"ArchiveId": 1, "WarningMessage": None, "SectionErrors": '{"object":"Access denied"}'},
+    ])
+    assert repo.archive_exceptions(2) == [
+        {"ArchiveId": 2, "Section": "Snapshot warning", "Message": "Source object missing"},
+        {"ArchiveId": 2, "Section": "content", "Message": "Timeout"},
+    ]
 
 
 def test_object_key_with_slash_and_escaping(client):
@@ -28,6 +135,11 @@ def test_object_key_with_slash_and_escaping(client):
     assert resp.status_code == 200
     assert "Legacy &lt;Script&gt; Tool" in html and "<Script>" not in html
 
+
+def test_archived_object_without_retired_prefix_shows_retire_command(client):
+    hint = 'collector retire --object'
+    assert hint in client.get("/objects/Application:ScopeId_1/Application_13").get_data(as_text=True)
+    assert hint not in client.get("/objects/Package:CAS00012").get_data(as_text=True)
 
 def test_unknown_object_and_rule_404(client):
     assert client.get("/objects/Package:NOPE").status_code == 404
@@ -115,6 +227,31 @@ def test_allowed_action_matrix():
     assert lc.resolve_action("UnderReview", "archive").source == "Archive"
     assert lc.resolve_action("Discovered", "review").source == "Review"
     assert lc.resolve_action("Excluded", "restore").source == "Manual"
+    assert [a.name for a in lc.allowed_actions("Discovered", protected=True)] == ["exclude"]
+    assert [a.name for a in lc.allowed_actions("UnderReview", protected=True)] == ["exclude"]
+    assert lc.resolve_action("Discovered", "review", protected=True) is None
+    assert lc.resolve_action("UnderReview", "archive", protected=True) is None
+    assert lc.resolve_action("Excluded", "restore", protected=True).source == "Manual"
+
+
+@pytest.mark.parametrize(("stage", "action"), [
+    (lc.DISCOVERED, "review"),
+    (lc.UNDER_REVIEW, "archive"),
+])
+def test_protected_objects_cannot_be_reviewed_or_archived(client, repo, monkeypatch, stage, action):
+    key = "TaskSequence:CAS00041"
+    obj = repo.get_object(key)
+    obj["LifecycleStage"] = stage
+    monkeypatch.setattr(repo, "get_object", lambda requested_key: obj if requested_key == key else None)
+    html = client.get(f"/objects/{key}").get_data(as_text=True)
+    assert f'value="{action}"' not in html
+    assert "unavailable until the marker is removed" in html
+
+    token = csrf_from(client, f"/objects/{key}")
+    response = client.post("/actions/transition", data={"csrf_token": token, "key": key, "action": action},
+                           follow_redirects=True)
+    assert repo.transitions == []
+    assert "was refused: this object is Protected" in response.get_data(as_text=True)
 
 
 def test_review_action_transitions_with_actor(client, repo, monkeypatch):
@@ -228,7 +365,7 @@ def _csv(client, url):
 def test_archive_csv_group_has_script_columns(client):
     rows = _csv(client, "/archive/export.csv?group=Package")
     assert [r["PackageID"] for r in rows] == ["CAS00012"]
-    assert rows[0]["Name"] == "Old Office Package"
+    assert rows[0]["Name"] == "RETIRED_Old Office Package"
     assert rows[0]["DeletionScript"] == "Delete-CMPackagesAndContentSource.ps1"
 
 

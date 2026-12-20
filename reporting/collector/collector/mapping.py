@@ -22,6 +22,23 @@ _PKG_ID = re.compile(r"^([A-Z][A-Z0-9]{2})[0-9A-F]{5}$", re.IGNORECASE)
 
 MAX_ID, MAX_NAME, MAX_SOURCE = 100, 400, 1000
 
+# Administrators opt an object out of lifecycle automation by putting this marker in its
+# ConfigMgr comment/description. Such objects are reported as Protected.
+PROTECTION_MARKER = "SkipAutomationRemoval"
+MAX_PROTECTION_NOTE = 400
+# Rule result columns that carry the ConfigMgr comment/description (fallback source).
+COMMENT_COLUMNS = ("CollectionComment", "Comment", "Comments", "Description", "LocalizedDescription",
+                   "AdminComments", "AdministratorComments")
+
+
+def protection_note(*texts: Any) -> str | None:
+    """Return the first comment containing the marker (case-insensitive), trimmed; else None."""
+    marker = PROTECTION_MARKER.casefold()
+    for text in texts:
+        if isinstance(text, str) and marker in text.casefold():
+            return " ".join(text.split())[:MAX_PROTECTION_NOTE]
+    return None
+
 
 @dataclass
 class MappedObject:
@@ -32,6 +49,9 @@ class MappedObject:
     content_source: str | None = None
     size_bytes: int | None = None
     details: dict[str, Any] = field(default_factory=dict)
+    # None = protection could not be determined (flag left unchanged in the database).
+    is_protected: bool | None = None
+    protection_note: str | None = None
 
     @property
     def object_key(self) -> str:

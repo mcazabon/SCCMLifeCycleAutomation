@@ -1,4 +1,4 @@
-"""ConfigMgr Housekeeping reporting site (Flask app factory)."""
+"""SCCM Lifecycle Automation reporting site (Flask app factory)."""
 from __future__ import annotations
 
 import hmac

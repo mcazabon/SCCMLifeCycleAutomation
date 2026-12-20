@@ -2,6 +2,10 @@
 <span class="badge {{ stage | stage_class }}">{{ stage | stage_label }}</span>
 {%- endmacro %}
 
+{% macro protected_badge(o) -%}
+{% if o.IsProtected %}<span class="badge stage-protected badge-protected" title="{{ o.ProtectionNote or 'SkipAutomationRemoval' }}">Protected</span>{% endif %}
+{%- endmacro %}
+
 {% macro status_badge(status) -%}
 <span class="status status-{{ status | status_class }}">{{ status or '—' }}</span>
 {%- endmacro %}
@@ -43,7 +47,7 @@
   <tbody>
   {% for o in rows %}
     <tr>
-      <td><a href="{{ url_for('main.object_detail', key=o.ObjectKey) }}">{{ o.ObjectName or '(unnamed)' }}</a></td>
+      <td><a href="{{ url_for('main.object_detail', key=o.ObjectKey) }}">{{ o.ObjectName or '(unnamed)' }}</a>{{ protected_badge(o) }}</td>
       <td>{{ o.ObjectType }}</td>
       <td class="mono">{{ o.ObjectId }}</td>
       <td>{{ o.SiteCode }}</td>

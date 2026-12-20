@@ -8,6 +8,9 @@ administrator to remove them from ConfigMgr. The site never runs scripts; use th
 <section class="card guidance">
   <h2>How deletion works</h2>
   <ol>
+    <li>Objects archived with <code>python -m collector archive</code> are renamed in ConfigMgr with the
+      <code>RETIRED_</code> prefix. For objects archived here, run <code>python -m collector retire</code> first so
+      the exported names match ConfigMgr.</li>
     <li>Download the CSV for an object type (buttons below). Per-type exports include the column names the
       matching script expects, such as <code>Name</code>/<code>PackageID</code> or <code>SoftwareName</code>/<code>AssignmentID</code>.</li>
     <li>Review the list, then run the deletion script from <code>{{ script_folder }}\</code> in a ConfigMgr

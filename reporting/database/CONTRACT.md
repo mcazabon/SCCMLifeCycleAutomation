@@ -42,6 +42,7 @@ once the object no longer exists in CM_CAS. Nothing in the website/collector eve
 | ObjectType | nvarchar(50) | |
 | ObjectCount | int | |
 | TotalSizeBytes | bigint | 0 when sizes unknown |
+| ProtectedCount | int | *(additive)* objects with `IsProtected = 1` |
 
 Only (stage, type) combinations that have ≥1 object appear.
 
@@ -63,6 +64,9 @@ Only (stage, type) combinations that have ≥1 object appear.
 | RuleNames | nvarchar(max) null | comma+space separated rule names from the most recent run that found the object |
 | LastArchivedUtc | datetime2 null | latest ArchiveRecord |
 | IsMissingFromSource | bit | *(additive)* 1 if not Deleted and LastSeenUtc is older than the latest fully `Succeeded` run |
+| IsProtected | bit | *(additive)* 1 when the ConfigMgr comment/description contains `SkipAutomationRemoval` (reported as **Protected**) |
+| ProtectionNote | nvarchar(400) null | *(additive)* the captured comment/description when protected |
+| ProtectionCheckedUtc | datetime2 null | *(additive)* when the collector last read the comment; null if never checked |
 
 ### `hk.vw_RunHistory`
 | Column | Type | Notes |
@@ -128,10 +132,11 @@ Only (stage, type) combinations that have ≥1 object appear.
 
 Empty until `python -m collector import-tests` has been run.
 
-### Additive views (optional for the site)
-- `hk.vw_RuleRunResult(RunId, RuleId, RuleName, ObjectType, Status, RawRowCount, ObjectCount, DurationMs, ErrorMessage, CompletedUtc)` – per-run rule outcomes.
+### Additive views
+- `hk.vw_RuleRunResult(RunId, RuleId, RuleName, ObjectType, Status, RawRowCount, ObjectCount, DurationMs, ErrorMessage, CompletedUtc)` – per-run rule outcomes; Work Queue diagnostics include `ErrorMessage` on successful rules when warnings were recorded.
 - `hk.vw_ObjectFindings(FindingId, RunId, RuleId, RuleName, ObjectKey, FoundUtc, DetailsJson, IsCurrent)` – finding drill-down; DetailsJson = the source row as a JSON object.
-- `hk.vw_ArchiveRecord(ArchiveId, ObjectKey, ArchivedUtc, ArchivedBy, ContentSourcePath, MetadataJson)` – archive snapshots.
+- `hk.vw_ArchiveRecord(ArchiveId, ObjectKey, ArchivedUtc, ArchivedBy, ContentSourcePath, MetadataJson)` – archive snapshots; the Work Queue reads the collector's optional `warning` and `errors` fields from `MetadataJson`. The JSON query requires database compatibility level 130 or later.
+- `hk.vw_StageProcessRun(StageRunId, Stage, ProcessName, CollectionRunId, StartedUtc, CompletedUtc, DurationSeconds, Status, Actor, ObjectsProcessed, ObjectsFailed, Notes)` – lifecycle stage process runs (Work Queue "Process runs by stage").
 - `hk.vw_RuleLatestSuccess(RuleId, RunId, CompletedUtc)`, `hk.vw_CurrentFinding(...)` – helpers.
 
 ## Procedures
@@ -159,11 +164,19 @@ Inserts a `Running` run; returns `SELECT RunId` and sets the OUTPUT parameter.
 `@Status` ∈ Succeeded/PartiallySucceeded/Failed (50003 otherwise, 50002 if run missing).
 
 ### `hk.usp_UpsertDiscoveredObject` *(additive, collector only)*
-Creates/refreshes a ManagedObject from a discovery row.
+Creates/refreshes a ManagedObject from a discovery row. Optional `@IsProtected` / `@ProtectionNote`
+set the Protected flag (SkipAutomationRemoval); `@IsProtected = NULL` leaves the stored flag unchanged.
+
+### `hk.usp_RecordStageRun @Stage, @ProcessName, @Actor, @StartedUtc, @Status [, @ObjectsProcessed, @ObjectsFailed, @CollectionRunId, @Notes]` *(additive, collector only)*
+Inserts one completed `hk.StageProcessRun` row (CompletedUtc = now) and returns `SELECT StageRunId`.
+`@Stage` is a lifecycle stage; `@Status` ∈ Succeeded/PartiallySucceeded/Failed (50003 otherwise, or when Actor/ProcessName is empty).
+The collector records a run per discovery scan (Discovered), deletion reconciliation (Deleted), `archive` attempt (Archived)
+and `--review-first` move (UnderReview). Recording is best effort and never fails the stage process.
 
 ## Tables (for reference; the site should not read them directly)
 `hk.CollectionRun`, `hk.RuleDefinition`, `hk.ManagedObject`, `hk.DiscoveryFinding`, `hk.LifecycleEvent`,
-`hk.ArchiveRecord`, `hk.ScriptTestResult` (contract) plus additive `hk.RuleRunResult`, `hk.StageTransition`.
+`hk.ArchiveRecord`, `hk.ScriptTestResult` (contract) plus additive `hk.RuleRunResult`, `hk.StageTransition`,
+`hk.StageProcessRun`.
 
 ## Security
 - `hk_reader`: SELECT on every `hk` view + EXECUTE on `hk.usp_TransitionStage` (website).
@@ -183,7 +196,8 @@ sqlcmd -S "reporting-sql.example\INSTANCE" -E -C -b -I -d ConfigMgrHousekeeping 
 cd reporting\collector
 ..\.venv\Scripts\python.exe -m collector discover
 ..\.venv\Scripts\python.exe -m collector import-tests [path]      # default ..\..\tests\results\latest.json
-..\.venv\Scripts\python.exe -m collector archive <ObjectKey> --actor <name> [--review-first]
+..\.venv\Scripts\python.exe -m collector archive <ObjectKey> --actor <name> [--review-first] [--no-rename]
+..\.venv\Scripts\python.exe -m collector retire [--object <ObjectKey>] [--actor <name>]   # RETIRED_ prefix in ConfigMgr
 ..\.venv\Scripts\python.exe -m pytest -q
 ```
 Set `HK_DB_CONN` and `CM_DB_CONN` to your reporting and read-only ConfigMgr connection

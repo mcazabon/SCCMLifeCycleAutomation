@@ -5,10 +5,18 @@ import base64
 import datetime as dt
 import decimal
 import json
+import logging
 import uuid
 from typing import Any, Iterable
 
 from .sqlguard import assert_read_only
+
+log = logging.getLogger("collector.db")
+
+
+def utc_now() -> dt.datetime:
+    """Naive UTC timestamp for datetime2 parameters."""
+    return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
 
 
 def _connect(conn_str: str, autocommit: bool, timeout: int = 30):
@@ -125,6 +133,29 @@ class HkDb:
             return rows
         finally:
             cur.close()
+
+    def record_stage_run(self, stage: str, process_name: str, actor: str, started_utc: dt.datetime, status: str,
+                         processed: int = 0, failed: int = 0, collection_run_id: int | None = None,
+                         notes: str | None = None) -> int | None:
+        """Record one lifecycle stage process run (hk.usp_RecordStageRun).
+
+        Best effort: a failure here is logged and never fails the stage process. Callers
+        must commit their own work first because a failure rolls back the transaction.
+        """
+        try:
+            rows = self.execute(
+                "EXEC hk.usp_RecordStageRun @Stage=?, @ProcessName=?, @Actor=?, @StartedUtc=?, @Status=?, "
+                "@ObjectsProcessed=?, @ObjectsFailed=?, @CollectionRunId=?, @Notes=?",
+                [stage, process_name, actor, started_utc, status, processed, failed, collection_run_id, notes])
+            self.commit()
+            return rows[0].get("StageRunId") if rows else None
+        except Exception as exc:
+            try:
+                self.rollback()
+            except Exception:  # pragma: no cover
+                pass
+            log.warning("Could not record %s stage run '%s': %s", stage, process_name, exc)
+            return None
 
     def commit(self) -> None:
         self.conn.commit()

@@ -15,6 +15,7 @@
   --st-archived: #8e5bd6;
   --st-deleted: #2e9d5b;
   --st-excluded: #9aa5b1;
+  --st-protected: #c2417a;
   font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
   font-size: 15px;
   color: var(--ink);
@@ -31,7 +32,7 @@ code { background: #eef2f6; padding: 1px 4px; border-radius: 3px; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; white-space: nowrap; }
 .brand .subtitle { font-weight: 400; opacity: .7; font-size: .85em; margin-left: 6px; }
 .logo { display: inline-flex; color: #9fd0ff; }
-.topbar nav { display: flex; gap: 2px; flex: 1; }
+.topbar nav { display: flex; flex-wrap: wrap; gap: 2px; flex: 1; }
 .topbar nav a { padding: 17px 12px; border-bottom: 3px solid transparent; opacity: .85; }
 .topbar nav a:hover { opacity: 1; text-decoration: none; background: rgba(255,255,255,.06); }
 .topbar nav a.active { border-bottom-color: #9fd0ff; opacity: 1; }
@@ -63,7 +64,13 @@ h2 { font-size: 1.12em; margin: 0 0 12px; font-weight: 600; }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; margin-bottom: 18px; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-@media (max-width: 960px) { .grid-2 { grid-template-columns: 1fr; } .topbar { flex-wrap: wrap; height: auto; } }
+@media (max-width: 1280px) { .brand .subtitle { display: none; } }
+@media (max-width: 960px) {
+  .grid-2 { grid-template-columns: 1fr; }
+  .topbar { flex-wrap: wrap; height: auto; gap: 8px; padding-top: 10px; }
+  .topbar nav { flex-basis: 100%; }
+  .topbar nav a { padding: 8px 10px; }
+}
 
 /* pipeline */
 .pipeline { display: flex; align-items: stretch; gap: 8px; margin: 18px 0; flex-wrap: wrap; }
@@ -79,6 +86,7 @@ h2 { font-size: 1.12em; margin: 0 0 12px; font-weight: 600; }
 .stage-archived { --st-color: var(--st-archived); }
 .stage-deleted { --st-color: var(--st-deleted); }
 .stage-excluded { --st-color: var(--st-excluded); }
+.stage-protected { --st-color: var(--st-protected); }
 
 .badge { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: .8em; font-weight: 600; color: #fff; background: var(--st-color, #777); white-space: nowrap; }
 .status { display: inline-block; padding: 1px 8px; border-radius: 4px; font-size: .82em; font-weight: 600; border: 1px solid; }
@@ -118,6 +126,24 @@ svg.timeline { width: 100%; height: auto; display: block; }
 .legend { list-style: none; display: flex; gap: 18px; padding: 0; margin: 8px 0 0; font-size: .85em; flex-wrap: wrap; }
 .swatch { display: inline-block; width: 11px; height: 11px; border-radius: 2px; background: var(--st-color, #999); margin-right: 6px; vertical-align: -1px; }
 
+/* pie charts */
+.pies { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 18px; }
+.pie { margin: 0; display: flex; flex-direction: column; align-items: center; }
+.pie figcaption { font-weight: 600; margin-bottom: 6px; }
+.pie figcaption a { color: inherit; }
+svg.pie-chart { width: 160px; height: 160px; display: block; }
+.pie-chart .slice { fill: var(--st-color, #999); stroke: #fff; stroke-width: 1.5; }
+.pie-chart .slice:hover { opacity: .8; }
+.pie-chart .hole { fill: var(--card); }
+.pie-chart .empty-ring { fill: #edf1f5; }
+.pie-chart .pie-total { font-size: 22px; font-weight: 600; fill: var(--ink); }
+.pie-chart .pie-caption { font-size: 10px; fill: var(--muted); }
+.pie .legend { flex-direction: column; gap: 2px; align-self: stretch; padding: 0 10px; }
+.pie .legend li { display: flex; justify-content: space-between; gap: 8px; }
+.pie .legend li.zero { color: var(--muted); }
+.badge-protected { margin-left: 6px; }
+.protected-note { color: var(--st-protected); }
+
 .test-summary { display: flex; gap: 22px; flex-wrap: wrap; margin-bottom: 8px; }
 .big { font-size: 1.6em; font-weight: 600; display: block; }
 .big.ok { color: var(--ok); }
@@ -133,6 +159,9 @@ table.data tbody tr:hover { background: #f7fafc; }
 .num { text-align: right !important; white-space: nowrap; }
 td.rules { max-width: 320px; font-size: .88em; color: var(--muted); }
 td.notes { max-width: 340px; font-size: .88em; color: var(--muted); }
+.queue-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.queue-stage { margin: 0 0 8px; }
+.queue-stage summary { cursor: pointer; margin-bottom: 6px; }
 .disabled-row td { color: var(--muted); }
 a.sort { color: inherit; }
 a.sort.active { color: var(--ink); }

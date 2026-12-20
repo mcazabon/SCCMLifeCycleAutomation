@@ -507,6 +507,106 @@ foreach ($spec in $nameScripts) {
 
 #endregion
 
+#region Rename-CMArchivedObject.ps1 ------------------------------------------
+
+Describe 'Mocked | Rename-CMArchivedObject.ps1' {
+    $scriptPath = Get-HKScriptPath 'Rename-CMArchivedObject.ps1'
+    $cmGets = 'Get-CMApplication', 'Get-CMPackage', 'Get-CMDriverPackage', 'Get-CMTaskSequence', 'Get-CMBootImage', 'Get-CMOperatingSystemImage',
+        'Get-CMOperatingSystemInstaller', 'Get-CMSoftwareUpdateDeploymentPackage', 'Get-CMCollection', 'Get-CMSoftwareUpdateGroup',
+        'Get-CMConfigurationItem', 'Get-CMBaseline'
+    $cmSets = $cmGets -replace '^Get-', 'Set-'
+    $replacements = @{
+        '[string]$ObjectType'   = '[string]$ObjectType = $global:HKFake.Type'
+        '[string]$ObjectId'     = '[string]$ObjectId = $global:HKFake.Id'
+        '$Result = [ordered]@{' = '$WhatIfPreference = $global:HKFake.WhatIf; $Result = [ordered]@{'
+    }
+    $newMocks = {
+        $mocks = New-HKSiteMocks
+        foreach ($g in $cmGets) {
+            $mocks[$g] = [scriptblock]::Create("Add-HKCall '$g' @{ Args = (`$args -join ' ') }; if (`$global:HKFake.GetThrows) { throw 'mock: provider error' }; `$global:HKFake.Found")
+        }
+        foreach ($s in $cmSets) {
+            $mocks[$s] = [scriptblock]::Create("param(`$InputObject, `$NewName) Add-HKCall '$s' @{ InputObject = `$InputObject; NewName = `$NewName }; if (`$global:HKFake.SetThrows) { throw 'mock: name already in use' }")
+        }
+        $mocks
+    }
+    $invoke = {
+        param([string]$Type, [string]$Id, [object[]]$Found = @(), [switch]$GetThrows, [switch]$SetThrows, [switch]$WhatIf)
+        Reset-HKMockState
+        $global:HKFake = @{ Type = $Type; Id = $Id; Found = $Found; GetThrows = [bool]$GetThrows; SetThrows = [bool]$SetThrows; WhatIf = [bool]$WhatIf }
+        $r = Invoke-HKMockedScript -ScriptPath $scriptPath -Mocks (& $newMocks) -Replacements $replacements -CaptureVariables 'Result', 'Json'
+        Assert-HKNoGuardHits
+        $r
+    }
+    $setCalls = { @($global:HKCalls | Where-Object { $_.Command -like 'Set-CM*' }) }
+
+    It 'safety: harness refuses to run the script if a Set cmdlet is not mocked' {
+        $m = & $newMocks; $m.Remove('Set-CMPackage'); $m['Write-Host'] = {}
+        $threw = $null
+        try { [void](ConvertTo-HKMockedScriptText -ScriptPath $scriptPath -Replacements $replacements -MockedCommands @($m.Keys)) } catch { $threw = $_.Exception.Message }
+        Assert-HK ($threw -like 'HK-UNSAFE*Set-CMPackage*') "Expected HK-UNSAFE refusal; got '$threw'"
+    }
+
+    It 'adds the RETIRED_ prefix to a package found by ID on the site drive' {
+        $pkg = [pscustomobject]@{ PackageID = 'TST00001'; Name = 'Legacy Viewer' }
+        $r = & $invoke -Type Package -Id TST00001 -Found $pkg
+        Assert-HK ((Get-HKCalls 'Set-Location')[0].Arguments.Path -eq 'TST:') 'Did not switch to the site drive.'
+        Assert-HK ((Get-HKCalls 'Get-CMPackage')[0].Arguments.Args -like '-Id TST00001*') "Lookup args: $((Get-HKCalls 'Get-CMPackage')[0].Arguments.Args)"
+        $set = @(& $setCalls)
+        Assert-HK ($set.Count -eq 1 -and $set[0].Command -eq 'Set-CMPackage') "Set calls: $($set.Command -join ', ')"
+        Assert-HK ($set[0].Arguments.NewName -eq 'RETIRED_Legacy Viewer' -and $set[0].Arguments.InputObject -eq $pkg) 'Wrong rename target or name.'
+        Assert-HK ($r.Result.Status -eq 'Renamed' -and $r.Result.OldName -eq 'Legacy Viewer') "Result: $($r.Json)"
+        $parsed = $r.Json | ConvertFrom-Json
+        Assert-HK ($parsed.NewName -eq 'RETIRED_Legacy Viewer') "JSON: $($r.Json)"
+    }
+
+    It 'uses LocalizedDisplayName for applications looked up by model name and emits ASCII-only JSON' {
+        $app = [pscustomobject]@{ ModelName = 'ScopeId_HK/Application_1'; LocalizedDisplayName = "Caf$([char]0xE9) App"; Name = 'ignored' }
+        $r = & $invoke -Type Application -Id 'ScopeId_HK/Application_1' -Found $app
+        Assert-HK ((Get-HKCalls 'Get-CMApplication')[0].Arguments.Args -like '-ModelName ScopeId_HK/Application_1*') 'Application not looked up by -ModelName.'
+        Assert-HK ((& $setCalls)[0].Arguments.NewName -eq "RETIRED_Caf$([char]0xE9) App") "NewName: $((& $setCalls)[0].Arguments.NewName)"
+        Assert-HK ($r.Json -notmatch '[^\x00-\x7F]' -and ($r.Json | ConvertFrom-Json).NewName -eq "RETIRED_Caf$([char]0xE9) App") "JSON: $($r.Json)"
+    }
+
+    It 'renames only the configuration item whose ModelName matches' {
+        $cis = @([pscustomobject]@{ ModelName = 'ScopeId_HK/CI_A'; LocalizedDisplayName = 'CI A' }, [pscustomobject]@{ ModelName = 'ScopeId_HK/CI_B'; LocalizedDisplayName = 'CI B' })
+        [void](& $invoke -Type ConfigurationItem -Id 'ScopeId_HK/CI_B' -Found $cis)
+        $set = @(& $setCalls)
+        Assert-HK ($set.Count -eq 1 -and $set[0].Arguments.NewName -eq 'RETIRED_CI B') "Set calls: $(($set | ForEach-Object { $_.Arguments.NewName }) -join ', ')"
+    }
+
+    It 'does not rename again when the name already has the prefix (any case)' {
+        $r = & $invoke -Type Collection -Id TST00101 -Found ([pscustomobject]@{ Name = 'retired_Old Pilots' })
+        Assert-HK ((& $setCalls).Count -eq 0) 'Already-retired object was renamed again.'
+        Assert-HK ($r.Result.Status -eq 'AlreadyRetired') "Status: $($r.Result.Status)"
+    }
+
+    It 'reports not found, ambiguous, lookup and rename errors without renaming' {
+        $r = & $invoke -Type TaskSequence -Id TST00042
+        Assert-HK ($r.Result.Status -eq 'NotFound' -and (& $setCalls).Count -eq 0) "Not found: $($r.Result.Status)"
+        $two = @([pscustomobject]@{ Name = 'A' }, [pscustomobject]@{ Name = 'B' })
+        $r = & $invoke -Type DriverPackage -Id TST00002 -Found $two
+        Assert-HK ($r.Result.Status -eq 'Ambiguous' -and (& $setCalls).Count -eq 0) "Ambiguous: $($r.Result.Status)"
+        $r = & $invoke -Type Package -Id TST00001 -GetThrows
+        Assert-HK ($r.Result.Status -eq 'Failed' -and $r.Result.Message -like '*provider error*') "Get error: $($r.Json)"
+        $r = & $invoke -Type Package -Id TST00001 -Found ([pscustomobject]@{ Name = 'Pkg' }) -SetThrows
+        Assert-HK ($r.Result.Status -eq 'Failed' -and $r.Result.Message -like '*already in use*') "Set error: $($r.Json)"
+    }
+
+    It 'skips deployments, which have no editable name, without loading the ConfigMgr module' {
+        $r = & $invoke -Type Deployment -Id 16777301
+        Assert-HK ($r.Result.Status -eq 'NotSupported') "Status: $($r.Result.Status)"
+        Assert-HK ((Get-HKCalls 'Import-Module').Count -eq 0 -and (& $setCalls).Count -eq 0) 'Deployment touched ConfigMgr.'
+    }
+
+    It 'honours WhatIf' {
+        $r = & $invoke -Type Package -Id TST00001 -Found ([pscustomobject]@{ Name = 'Pkg' }) -WhatIf
+        Assert-HK ((& $setCalls).Count -eq 0 -and $r.Result.Status -eq 'WhatIf') "WhatIf: $($r.Result.Status)"
+    }
+}
+
+#endregion
+
 #region Invoke-PackageSourceCleanup.ps1 ---------------------------------------
 
 Describe 'Mocked | Invoke-PackageSourceCleanup.ps1' {

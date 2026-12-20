@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import os
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
@@ -17,7 +18,10 @@ from .data import (DEFAULT_DIRECTION, DEFAULT_SORT, OBJECT_SORTS, DataUnavailabl
 bp = Blueprint("main", __name__)
 
 TIMELINE_DAYS = 90
+PIE_TYPES = (("Collection", "Collections"), ("TaskSequence", "Task sequences"),
+             ("Package", "Packages"), ("Application", "Applications"))
 NOTES_MAX = 1000
+WORK_QUEUE_LIMIT = 20
 
 
 def repo():
@@ -106,6 +110,50 @@ def summarise(summary_rows):
         "total": sum(v["count"] for v in stages.values()),
         "reclaimable": reclaimable,
         "reclaimed": stages[lc.DELETED]["size"],
+        "protected": sum(int(r.get("ProtectedCount") or 0) for r in summary_rows or []
+                         if r.get("LifecycleStage") != lc.DELETED),
+    }
+
+
+def _point(cx: float, cy: float, r: float, fraction: float) -> tuple[float, float]:
+    angle = 2 * math.pi * fraction - math.pi / 2
+    return round(cx + r * math.cos(angle), 2), round(cy + r * math.sin(angle), 2)
+
+
+def pie_chart(summary_rows, object_type: str, label: str, size: int = 160):
+    """SVG pie for one object type: a slice per lifecycle stage plus a Protected slice.
+
+    Protected (SkipAutomationRemoval) objects are counted in the Protected slice instead
+    of their stage, except Deleted ones, which are gone from ConfigMgr.
+    """
+    counts = OrderedDict((s, 0) for s in lc.STAGES)
+    counts[lc.PROTECTED] = 0
+    for row in summary_rows or []:
+        if row.get("ObjectType") != object_type:
+            continue
+        stage = row.get("LifecycleStage")
+        count = int(row.get("ObjectCount") or 0)
+        protected = 0 if stage == lc.DELETED else min(int(row.get("ProtectedCount") or 0), count)
+        counts[stage] = counts.get(stage, 0) + count - protected
+        counts[lc.PROTECTED] += protected
+    total = sum(counts.values())
+    cx = cy = size / 2
+    radius = size / 2 - 4
+    slices, start = [], 0
+    for key, count in counts.items():
+        if not count:
+            continue
+        frac = count / total
+        x0, y0 = _point(cx, cy, radius, start)
+        x1, y1 = _point(cx, cy, radius, start + frac)
+        path = None if frac >= 1 else (
+            f"M{cx},{cy} L{x0},{y0} A{radius},{radius} 0 {1 if frac > 0.5 else 0} 1 {x1},{y1} Z")
+        slices.append({"key": key, "count": count, "pct": round(100 * frac, 1), "path": path})
+        start += frac
+    return {
+        "type": object_type, "label": label, "size": size, "cx": cx, "cy": cy, "r": radius,
+        "inner": round(radius * 0.55, 2), "total": total, "slices": slices,
+        "legend": [(k, v, round(100 * v / total, 1) if total else 0) for k, v in counts.items()],
     }
 
 
@@ -190,17 +238,47 @@ def _group_by_type(rows):
 @bp.route("/")
 def dashboard():
     r = repo()
-    summary = summarise(fetch("lifecycle summary", r.lifecycle_summary, default=[]))
+    summary_rows = fetch("lifecycle summary", r.lifecycle_summary, default=[])
+    summary = summarise(summary_rows)
     runs = fetch("run history", r.run_history, 1, default=[])
     timeline = timeline_chart(fetch("lifecycle timeline", r.timeline, TIMELINE_DAYS, default=[]))
     tests = fetch("script tests", r.script_tests, default=[])
     return render_template(
         "dashboard.html",
         summary=summary,
+        pies=[pie_chart(summary_rows, t, label) for t, label in PIE_TYPES],
         latest_run=runs[0] if runs else None,
         timeline=timeline,
         tests=test_totals(tests),
         test_rows=tests,
+    )
+
+
+@bp.route("/work-queue")
+def work_queue():
+    r = repo()
+    summary = fetch("lifecycle summary", r.lifecycle_summary)
+    history = fetch("stage activity and deletion audits", r.stage_activity, WORK_QUEUE_LIMIT)
+    activity = None
+    if history is not None:
+        activity = {stage: [] for stage in lc.STAGES}
+        for event in history:
+            activity[event["ToStage"]].append(event)
+    runs = fetch("collection runs", r.run_history, WORK_QUEUE_LIMIT)
+    stage_run_rows = fetch("stage process runs", r.stage_runs, WORK_QUEUE_LIMIT)
+    stage_runs = None
+    if stage_run_rows is not None:
+        stage_runs = {stage: [] for stage in lc.STAGES}
+        for run in stage_run_rows:
+            stage_runs.setdefault(run["Stage"], []).append(run)
+    diagnostics = fetch("scan warnings", r.scan_diagnostics, WORK_QUEUE_LIMIT)
+    exceptions = fetch("archive exceptions", r.archive_exceptions, WORK_QUEUE_LIMIT)
+    protected = fetch("protected objects", r.objects,
+                      ObjectQuery(protected=True, sort="stage", direction="asc", page_size=WORK_QUEUE_LIMIT))
+    return render_template(
+        "work_queue.html", stages=summarise(summary)["stages"] if summary is not None else None,
+        activity=activity, runs=runs, stage_runs=stage_runs, diagnostics=diagnostics, exceptions=exceptions,
+        protected=protected, limit=WORK_QUEUE_LIMIT,
     )
 
 
@@ -235,6 +313,7 @@ def _query_from_args() -> ObjectQuery:
         object_type=a.get("type"),
         rule=a.get("rule"),
         search=a.get("q"),
+        protected=a.get("protected", ""),
         sort=a.get("sort", DEFAULT_SORT),
         direction=a.get("dir", DEFAULT_DIRECTION),
         page=a.get("page", 1),
@@ -266,7 +345,7 @@ def object_detail(key):
         abort(404)
     history = fetch("object history", r.object_history, key, default=[])
     return render_template("object_detail.html", obj=obj, history=history,
-                           actions=lc.allowed_actions(obj.get("LifecycleStage")),
+                           actions=lc.allowed_actions(obj.get("LifecycleStage"), bool(obj.get("IsProtected"))),
                            script=lc.deletion_script_path(obj.get("ObjectType"), obj.get("RuleNames")))
 
 
@@ -285,7 +364,12 @@ def transition():
     if obj is None:
         abort(404)
     action_name = request.form.get("action", "")
-    action = lc.resolve_action(obj.get("LifecycleStage"), action_name)
+    protected = bool(obj.get("IsProtected"))
+    action = lc.resolve_action(obj.get("LifecycleStage"), action_name, protected)
+    if action is None and protected and action_name in lc.BLOCKED_WHEN_PROTECTED:
+        flash(f"'{action_name}' was refused: this object is Protected (its ConfigMgr comment/description "
+              f"contains {lc.PROTECTION_MARKER}). Remove the marker in ConfigMgr and re-run discovery first.", "error")
+        return redirect(target, code=303)
     if action is None:
         flash(f"'{action_name}' is not allowed while the object is "
               f"{lc.STAGE_LABELS.get(obj.get('LifecycleStage'), obj.get('LifecycleStage'))}.", "error")

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from .mapping import PACKAGE_TYPES, MappedObject, kb_to_bytes
+from .mapping import COMMENT_COLUMNS, PACKAGE_TYPES, MappedObject, kb_to_bytes, protection_note
 
 # ---------------------------------------------------------------------------
 # Enrichment (size / content source / owning site)
@@ -42,6 +42,25 @@ SELECT CAST(AssignmentID AS nvarchar(20)) AS ObjectId, SourceSite AS SiteCode FR
 UNION ALL
 SELECT AdvertisementID, SourceSite FROM v_Advertisement"""
 
+# ---------------------------------------------------------------------------
+# Protection (SkipAutomationRemoval) – ConfigMgr comment / description per object
+# ---------------------------------------------------------------------------
+# v_Package covers every package type, including task sequences (Description).
+PACKAGE_COMMENT_SQL = "SELECT PackageID AS ObjectId, Description AS Comment FROM v_Package"
+COLLECTION_COMMENT_SQL = "SELECT CollectionID AS ObjectId, CollectionComment AS Comment FROM v_Collections"
+# Application "Administrator comments" are the localized CI description (any locale).
+APPLICATION_COMMENT_SQL = """
+SELECT ci.ModelName AS ObjectId, p.Description AS Comment
+FROM v_ConfigurationItems ci
+JOIN v_LocalizedCIProperties p ON p.CI_ID = ci.CI_ID
+WHERE ci.IsLatest = 1 AND ci.IsTombstoned = 0 AND p.Description IS NOT NULL"""
+
+PROTECTION_SQL: dict[str, tuple[str, str]] = {
+    "Collection": ("collectionComment", COLLECTION_COMMENT_SQL),
+    "Application": ("applicationComment", APPLICATION_COMMENT_SQL),
+    **{t: ("packageComment", PACKAGE_COMMENT_SQL) for t in PACKAGE_TYPES},
+}
+
 
 class Enricher:
     """Lazily loads per-type lookup tables and fills ContentSource/SizeBytes/SiteCode."""
@@ -49,7 +68,40 @@ class Enricher:
     def __init__(self, query: Callable[[str], list[dict[str, Any]]]):
         self._query = query
         self._cache: dict[str, dict[str, dict[str, Any]]] = {}
+        self._comments: dict[str, dict[str, list[str]] | None] = {}
         self.errors: dict[str, str] = {}
+
+    def _comment_lookup(self, group: str, sql: str) -> dict[str, list[str]] | None:
+        """ObjectId (upper case) -> comments, or None if the lookup failed."""
+        if group not in self._comments:
+            try:
+                found: dict[str, list[str]] = {}
+                for r in self._query(sql):
+                    if r.get("ObjectId") is not None and isinstance(r.get("Comment"), str):
+                        found.setdefault(str(r["ObjectId"]).upper(), []).append(r["Comment"])
+                self._comments[group] = found
+            except Exception as exc:  # protection lookup is best-effort
+                self.errors[group] = str(exc)
+                self._comments[group] = None
+        return self._comments[group]
+
+    def protection(self, object_type: str, object_id: str,
+                   details: dict[str, Any] | None = None) -> tuple[bool | None, str | None]:
+        """(is_protected, note). is_protected is None when it cannot be determined."""
+        note = protection_note(*((details or {}).get(c) for c in COMMENT_COLUMNS))
+        if note:
+            return True, note
+        entry = PROTECTION_SQL.get(object_type)
+        if entry is None:
+            return None, None
+        comments = self._comment_lookup(*entry)
+        if comments is None:
+            return None, None
+        note = protection_note(*comments.get(object_id.upper(), ()))
+        return bool(note), note
+
+    def protect(self, obj: MappedObject) -> None:
+        obj.is_protected, obj.protection_note = self.protection(obj.object_type, obj.object_id, obj.details)
 
     def _lookup(self, group: str, sql: str) -> dict[str, dict[str, Any]]:
         if group not in self._cache:

@@ -30,6 +30,9 @@ administrator deletes them with the repository's PowerShell scripts.</p>
     <span class="kpi-note">Discovered + under review + archived</span></div>
   <div class="kpi"><span class="kpi-label">Reclaimed so far</span><span class="kpi-value">{{ summary.reclaimed | bytes }}</span>
     <span class="kpi-note">Objects reconciled as deleted</span></div>
+  <div class="kpi"><span class="kpi-label">Protected</span>
+    <a class="kpi-value" href="{{ url_for('main.objects', protected=1) }}">{{ summary.protected | num }}</a>
+    <span class="kpi-note">SkipAutomationRemoval in the ConfigMgr comment/description</span></div>
   <div class="kpi">
     <span class="kpi-label">Latest collection run</span>
     {% if latest_run %}
@@ -39,6 +42,45 @@ administrator deletes them with the repository's PowerShell scripts.</p>
     {% else %}
       <span class="kpi-value small muted">No runs recorded</span>
     {% endif %}
+  </div>
+</section>
+
+<section class="card">
+  <h2>Lifecycle status by object type</h2>
+  <p class="small muted">Protected objects (SkipAutomationRemoval in the ConfigMgr comment or description) are counted
+    in the Protected slice instead of their lifecycle stage.</p>
+  <div class="pies">
+    {% for pie in pies %}
+    <figure class="pie">
+      <figcaption><a href="{{ url_for('main.objects', type=pie.type) }}">{{ pie.label }}</a></figcaption>
+      <svg class="pie-chart" viewBox="0 0 {{ pie.size }} {{ pie.size }}" role="img"
+           aria-label="{{ pie.label }}: {{ pie.total }} tracked{% for key, count, pct in pie.legend if count %}, {{ key | stage_label }} {{ count }}{% endfor %}">
+        {% if pie.total %}
+          {% for s in pie.slices %}
+            <g><title>{{ s.key | stage_label }}: {{ s.count }} ({{ s.pct }}%)</title>
+            {% if s.path %}<path d="{{ s.path }}" class="slice {{ s.key | stage_class }}"/>
+            {% else %}<circle cx="{{ pie.cx }}" cy="{{ pie.cy }}" r="{{ pie.r }}" class="slice {{ s.key | stage_class }}"/>{% endif %}
+            </g>
+          {% endfor %}
+        {% else %}
+          <circle cx="{{ pie.cx }}" cy="{{ pie.cy }}" r="{{ pie.r }}" class="empty-ring"/>
+        {% endif %}
+        <circle cx="{{ pie.cx }}" cy="{{ pie.cy }}" r="{{ pie.inner }}" class="hole"/>
+        <text x="{{ pie.cx }}" y="{{ pie.cy + 4 }}" text-anchor="middle" class="pie-total">{{ pie.total | num }}</text>
+        <text x="{{ pie.cx }}" y="{{ pie.cy + 18 }}" text-anchor="middle" class="pie-caption">tracked</text>
+      </svg>
+      <ul class="legend">
+        {% for key, count, pct in pie.legend %}
+        <li class="{{ 'zero' if not count }}">
+          {% if key == 'Protected' %}{% set href = url_for('main.objects', type=pie.type, protected=1) %}
+          {% else %}{% set href = url_for('main.objects', type=pie.type, stage=key) %}{% endif %}
+          <span><span class="swatch {{ key | stage_class }}"></span><a href="{{ href }}">{{ key | stage_label }}</a></span>
+          <span class="num">{{ count | num }}{% if count %} <span class="muted">({{ pct }}%)</span>{% endif %}</span>
+        </li>
+        {% endfor %}
+      </ul>
+    </figure>
+    {% endfor %}
   </div>
 </section>
 
