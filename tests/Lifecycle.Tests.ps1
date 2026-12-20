@@ -54,6 +54,28 @@ Set-Location -LiteralPath $PSScriptRoot
         $output[1] | Should Be '-m collector archive Package:XYZ00001 --actor "Lifecycle Reviewer"'
     }
 
+    It 'archives the selected collection by ID without bypassing review' {
+        $output = & $runner -Stage Archive -CollectionId 'xyz00002' -Actor 'Lifecycle Reviewer' -PythonPath $python -Confirm:$false
+        $output[1] | Should Be '-m collector archive Collection:XYZ00002 --actor "Lifecycle Reviewer"'
+    }
+
+    It 'rejects ambiguous collection targets before running the collector' {
+        { & $runner -Stage Archive -ObjectKey 'Package:XYZ00001' -CollectionId 'XYZ00002' -Actor 'Reviewer' -WhatIf } |
+            Should Throw 'cannot be combined with -ObjectKey'
+        { & $runner -Stage Retire -CollectionId 'XYZ00002' -WhatIf } | Should Throw 'only be used with -Stage Archive'
+    }
+
+    It 'archives the selected task sequence by ID without bypassing review' {
+        $output = & $runner -Stage Archive -TaskSequenceId 'xyz00003' -Actor 'Lifecycle Reviewer' -PythonPath $python -Confirm:$false
+        $output[1] | Should Be '-m collector archive TaskSequence:XYZ00003 --actor "Lifecycle Reviewer"'
+    }
+
+    It 'rejects a task sequence ID combined with another target or stage' {
+        { & $runner -Stage Archive -CollectionId 'XYZ00002' -TaskSequenceId 'XYZ00003' -Actor 'Reviewer' -WhatIf } |
+            Should Throw 'cannot be combined with -ObjectKey or -CollectionId'
+        { & $runner -Stage Retire -TaskSequenceId 'XYZ00003' -WhatIf } | Should Throw 'only be used with -Stage Archive'
+    }
+
     It 'runs the RETIRED_ rename sweep, optionally for one object' {
         (& $runner -Stage Retire -PythonPath $python -Confirm:$false)[1] | Should Be '-m collector retire'
         $output = & $runner -Stage Retire -ObjectKey 'Package:XYZ00001' -Actor 'Lifecycle Reviewer' -PythonPath $python -Confirm:$false

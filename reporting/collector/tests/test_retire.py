@@ -1,6 +1,10 @@
 import json
+import sqlite3
 import subprocess
+from contextlib import closing
 from types import SimpleNamespace
+
+import pytest
 
 import collector.archive as archive
 import collector.retire as retire
@@ -83,6 +87,83 @@ def test_failed_rename_keeps_archive_but_reports_partial(monkeypatch):
     assert not name_updates(hk)
     assert summary(hk) == [("Archived", "PartiallySucceeded", 1, 0)]
     assert "NOT renamed" in hk.stage_runs[0]["Notes"] and "collector retire --object" in hk.stage_runs[0]["Notes"]
+
+
+@pytest.mark.parametrize("protected,broken_lookup,expected_error", [
+    (False, False, None),
+    (True, False, "SkipAutomationRemoval"),
+    (False, True, "applicationReferences"),
+])
+def test_task_sequence_archive_captures_related_objects_without_retiring_them(
+        monkeypatch, protected, broken_lookup, expected_error):
+    task_id = "CAS00003"
+    key = f"TaskSequence:{task_id}"
+    transitions, calls = [], []
+
+    class ArchiveHk(FakeHk):
+        def execute(self, sql, params=()):
+            if "@ToStage=N'Archived'" in sql:
+                transitions.append((params[0], json.loads(params[-1])["configMgr"]))
+            return super().execute(sql, params)
+
+    class TaskSequenceCm(ArchiveCm):
+        def query(self, sql, params=()):
+            assert params == [task_id]
+            if "vSMS_TaskSequencePackageEx" in sql:
+                return [{"PkgID": task_id}]
+            if any(view in sql for view in ("v_Program", "v_PackageStatusRootSummarizer", "fn_DeploymentSummary")):
+                return []
+            return [dict(row) for row in db.execute(sql, params)]
+
+    obj = {"ObjectType": "TaskSequence", "ObjectKey": key, "ObjectId": task_id,
+           "ObjectName": "Legacy Sequence", "LifecycleStage": "UnderReview"}
+    hk = ArchiveHk(objects=[obj])
+    monkeypatch.setattr(archive, "HkDb", lambda _conn: hk)
+    monkeypatch.setattr(archive, "CmReader", TaskSequenceCm)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE v_Package (PackageID TEXT, Name TEXT, PkgSourcePath TEXT, Description TEXT);
+            INSERT INTO v_Package VALUES ('CAS00003', 'Legacy Sequence', NULL, NULL),
+                ('CAS00004', 'Child Sequence', NULL, NULL);
+            CREATE TABLE v_TaskSequencePackage (PackageID TEXT, BootImageID TEXT);
+            INSERT INTO v_TaskSequencePackage VALUES ('CAS00003', 'CAS00005');
+            CREATE TABLE v_BootImagePackage (PackageID TEXT, Name TEXT, PkgSourcePath TEXT);
+            INSERT INTO v_BootImagePackage VALUES ('CAS00005', 'Boot', 'source');
+            CREATE TABLE v_TaskSequenceReferencesInfo (PackageID TEXT, ReferencePackageID TEXT);
+            INSERT INTO v_TaskSequenceReferencesInfo VALUES
+                ('CAS00003', 'CAS00004'), ('CAS00006', 'CAS00003'), ('CAS00006', 'CAS00005');
+            CREATE TABLE v_TaskSequenceAppReferencesInfo (PackageID TEXT, RefAppModelName TEXT);
+            INSERT INTO v_TaskSequenceAppReferencesInfo VALUES ('CAS00003', 'SelectedApp'), ('CAS00006', 'OtherApp');
+            CREATE TABLE v_Advertisement (
+                AdvertisementID TEXT, AdvertisementName TEXT, CollectionID TEXT, PackageID TEXT);
+            INSERT INTO v_Advertisement VALUES
+                ('CAS00007', 'Selected deployment', 'CAS00008', 'CAS00003'),
+                ('CAS00009', 'Other deployment', 'CAS00010', 'CAS00006');
+            CREATE TABLE v_Collections (CollectionID TEXT, CollectionName TEXT);
+            INSERT INTO v_Collections VALUES ('CAS00008', 'Pilot'), ('CAS00010', 'Other');
+        """)
+        if protected:
+            db.execute("UPDATE v_Package SET Description = 'SkipAutomationRemoval' WHERE PackageID = ?", [task_id])
+        if broken_lookup:
+            db.execute("DROP TABLE v_TaskSequenceAppReferencesInfo")
+        runner = ps_runner(renamed("Legacy Sequence", "RETIRED_Legacy Sequence"), calls=calls)
+        assert archive.run_archive(SETTINGS, key, "Reviewer", runner=runner) == int(expected_error is not None)
+    if expected_error:
+        assert not transitions and not calls
+        assert summary(hk) == [("Archived", "Failed", 0, 1)]
+        assert expected_error in hk.stage_runs[0]["Notes"]
+    else:
+        [(transitioned, snapshot)] = transitions
+        assert transitioned == key
+        assert [row["PackageID"] for row in snapshot["referencedPackages"]] == ["CAS00004"]
+        assert [row["PackageID"] for row in snapshot["bootImage"]] == ["CAS00005"]
+        assert [row["PackageID"] for row in snapshot["referencedByTaskSequences"]] == ["CAS00006"]
+        assert [row["RefAppModelName"] for row in snapshot["applicationReferences"]] == ["SelectedApp"]
+        assert [(row["AdvertisementID"], row["CollectionName"]) for row in snapshot["deploymentTargets"]] == [
+            ("CAS00007", "Pilot")]
+        [command] = calls
+        assert command[command.index("-ObjectId") + 1] == task_id
 
 
 def test_no_rename_and_refused_archive_never_run_the_script(monkeypatch):

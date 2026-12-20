@@ -35,7 +35,7 @@
         <td>{{ s.DurationSeconds | duration }}</td>
         <td>{{ status_badge(s.Status) }}</td>
         <td class="num">{{ s.ObjectsProcessed | num }} / {{ s.ObjectsFailed | num }}</td>
-        <td class="notes">{% if s.Notes %}<details><summary>View notes</summary><div class="queue-notes">{{ s.Notes }}</div></details>{% else %}—{% endif %}</td>
+        <td class="notes">{% if s.Notes %}<details{% if request.args.get('format') == 'print' %} open{% endif %}><summary>View notes</summary><div class="queue-notes">{{ s.Notes }}</div></details>{% else %}—{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>
@@ -78,7 +78,7 @@
   {% for stage in all_stages %}
     {% set runs_for_stage = stage_runs[stage] if stage_runs is not none else none %}
     {% set run_count = runs_for_stage | length if runs_for_stage is not none else 0 %}
-    <details class="queue-stage" id="stage-runs-{{ stage }}"{% if runs_for_stage %} open{% endif %}>
+    <details class="queue-stage" id="stage-runs-{{ stage }}"{% if runs_for_stage or request.args.get('format') == 'print' %} open{% endif %}>
       <summary>{{ stage_badge(stage) }} · {{ run_count }} recent process {{ 'run' if run_count == 1 else 'runs' }}</summary>
       <h3 class="small">Process runs</h3>
       {% if runs_for_stage is none %}
@@ -120,7 +120,7 @@
             <td>{{ r.DurationSeconds | duration }}</td>
             <td>{{ status_badge(r.Status) }}</td>
             <td class="num">{{ r.RulesSucceeded | num }} / {{ r.RulesFailed | num }}</td>
-            <td class="notes">{% if r.Notes %}<details><summary>View notes</summary><div class="queue-notes">{{ r.Notes }}</div></details>{% else %}—{% endif %}</td>
+            <td class="notes">{% if r.Notes %}<details{% if request.args.get('format') == 'print' %} open{% endif %}><summary>View notes</summary><div class="queue-notes">{{ r.Notes }}</div></details>{% else %}—{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>

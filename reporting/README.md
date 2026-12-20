@@ -61,11 +61,27 @@ recorded as a **PartiallySucceeded** or **Failed** run under *Retire rename (RET
 | Discovery | `/discovery` | Discovery rules with open findings and run history; `/discovery/rules/<id>` lists objects per rule |
 | Objects | `/objects` | Filter by stage, type, rule, protection and text; sort and page. `/objects/<ObjectKey>` shows details, history and actions |
 | Archive | `/archive` | Archived objects waiting for deletion, grouped by the matching deletion script, with CSV export |
+| Deletion Plan | `/deletion-plan` | Unprotected archived objects whose proposed deletion date (archive date + 30 days, UTC) is overdue or falls in the next 30 days. Protected and undated objects are excluded and counted. `/deletion-plan/export.csv` exports the plan |
 | Deletion | `/deletion` | Objects reconciled as deleted, with dates and reclaimed size |
 | Testing | `/testing` | Pester results from `hk.vw_ScriptTestSummary` |
 | Health | `/health` | JSON: `200` when the database is reachable (`status` is `ok` or `degraded` if views are missing), `503` when it is not |
 
 If the database or its views are not available, every page still loads and shows a banner.
+
+### Exports and branding
+
+Every report page has **Export CSV** and **Print / Save as PDF** buttons. CSV uses the page's current
+filters (`?format=csv`); pages with several tables export `Section, Record, Field, Value` rows. If any
+data is unavailable the export returns `503` instead of a partial file. **Print / Save as PDF** opens a
+print layout (`?format=print`) without navigation or forms; use the browser's *Save as PDF* printer.
+The Deletion Plan never schedules or performs deletions.
+
+The Barclays-style theme is `SCCM\theme.css`, served at `/branding/theme.css`; nothing else in `SCCM\`
+is served, and `SCCM\reference\` must stay outside the web root. `app\static\branding.js` adapts
+`SCCM\demo.js`: it adds an *overdue and due today* filter to the Deletion Plan and a print button
+to the print layout. Both controls are hidden until the script runs. Browsers only run the script
+if the Content-Security-Policy in `app\__init__.py` allows `script-src 'self'` (it is `'none'` by
+default). Without that, the site works the same, just without those two controls.
 
 ### Work Queue
 

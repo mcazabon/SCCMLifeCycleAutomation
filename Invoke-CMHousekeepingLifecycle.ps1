@@ -19,6 +19,12 @@
     .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -ObjectKey 'Package:XYZ00001' -Actor "$env:USERDOMAIN\$env:USERNAME"
 
 .EXAMPLE
+    .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -CollectionId 'XYZ00001' -Actor "$env:USERDOMAIN\$env:USERNAME"
+
+.EXAMPLE
+    .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -TaskSequenceId 'XYZ00001' -Actor "$env:USERDOMAIN\$env:USERNAME"
+
+.EXAMPLE
     .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Retire -Actor "$env:USERDOMAIN\$env:USERNAME"
 
 .EXAMPLE
@@ -45,13 +51,26 @@ param(
     [string]$Group,
     [switch]$Apply,
 
-    [string]$PythonPath = (Join-Path $PSScriptRoot 'reporting\.venv\Scripts\python.exe')
+    [string]$PythonPath = (Join-Path $PSScriptRoot 'reporting\.venv\Scripts\python.exe'),
+
+    [ValidatePattern('\A[A-Za-z0-9]{8}\z')]
+    [string]$CollectionId,
+
+    [ValidatePattern('\A[A-Za-z0-9]{8}\z')]
+    [string]$TaskSequenceId
 )
 
 $ErrorActionPreference = 'Stop'
 
 if ($Stage -notin 'Archive', 'Retire' -and ($PSBoundParameters.ContainsKey('ObjectKey') -or $PSBoundParameters.ContainsKey('Actor'))) {
     throw '-ObjectKey and -Actor are only valid with -Stage Archive or Retire.'
+}
+if ($PSBoundParameters.ContainsKey('CollectionId') -and ($Stage -ne 'Archive' -or $PSBoundParameters.ContainsKey('ObjectKey'))) {
+    throw '-CollectionId can only be used with -Stage Archive and cannot be combined with -ObjectKey.'
+}
+if ($PSBoundParameters.ContainsKey('TaskSequenceId') -and
+    ($Stage -ne 'Archive' -or $PSBoundParameters.ContainsKey('ObjectKey') -or $PSBoundParameters.ContainsKey('CollectionId'))) {
+    throw '-TaskSequenceId can only be used with -Stage Archive and cannot be combined with -ObjectKey or -CollectionId.'
 }
 if ($Stage -ne 'Delete' -and ($PSBoundParameters.ContainsKey('Group') -or $Apply)) {
     throw '-Group and -Apply are only valid with -Stage Delete.'
@@ -92,8 +111,10 @@ if ($Stage -eq 'Delete') {
 $collectorArgs = @('discover')
 $target = 'housekeeping reporting database'
 if ($Stage -eq 'Archive') {
+    if ($CollectionId) { $ObjectKey = "Collection:$($CollectionId.ToUpperInvariant())" }
+    if ($TaskSequenceId) { $ObjectKey = "TaskSequence:$($TaskSequenceId.ToUpperInvariant())" }
     if ([string]::IsNullOrWhiteSpace($ObjectKey) -or [string]::IsNullOrWhiteSpace($Actor)) {
-        throw '-Stage Archive requires both -ObjectKey and -Actor.'
+        throw '-Stage Archive requires -Actor and one of -ObjectKey, -CollectionId, or -TaskSequenceId.'
     }
     $collectorArgs = @('archive', $ObjectKey, '--actor', $Actor)
     $target = $ObjectKey

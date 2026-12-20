@@ -1,5 +1,6 @@
 import csv
 import io
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -9,7 +10,8 @@ from app.data import (DataUnavailable, ObjectQuery, SqlRepository, build_object_
                       friendly_sql_error)
 from conftest import DownRepository, csrf_from, make_app
 
-PAGES = ["/", "/work-queue", "/discovery", "/discovery/rules/1", "/objects", "/archive", "/deletion", "/testing"]
+PAGES = ["/", "/work-queue", "/discovery", "/discovery/rules/1", "/objects", "/archive", "/deletion-plan",
+         "/deletion", "/testing"]
 
 
 # ---------------------------------------------------------------- routing
@@ -360,6 +362,81 @@ def _csv(client, url):
     resp = client.get(url)
     assert resp.status_code == 200 and resp.mimetype == "text/csv"
     return list(csv.DictReader(io.StringIO(resp.get_data(as_text=True).lstrip("\ufeff"))))
+
+
+@pytest.mark.parametrize("url", PAGES + ["/objects/Package:CAS00012"])
+def test_each_report_has_csv_and_print_exports(client, url):
+    html = client.get(url).get_data(as_text=True)
+    assert "Export CSV" in html and "Print / Save as PDF" in html
+    csv_url = url + "/export.csv" if url in ("/archive", "/deletion-plan") else url + "?format=csv"
+    response = client.get(csv_url)
+    assert response.status_code == 200 and response.mimetype == "text/csv"
+    assert response.headers["Content-Disposition"].startswith("attachment;")
+    printed = client.get(url + "?format=print").get_data(as_text=True)
+    assert 'class="reporting-theme print-view"' in printed and "Save as PDF" in printed
+
+
+def test_filtered_objects_export_preserves_filter_and_neutralises_formula(client):
+    rows = _csv(client, "/objects?stage=Discovered&type=Package&format=csv")
+    assert {r["ObjectId"] for r in rows} == {"CAS00013", "CAS00014"}
+    assert next(r["ObjectName"] for r in rows if r["ObjectId"] == "CAS00013").startswith("'=")
+
+
+def test_deletion_plan_date_boundaries(monkeypatch, client, repo):
+    from app import views
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 20, tzinfo=tz)
+
+    today = date(2026, 12, 20)
+    archive_times = [
+        ("overdue", -31, False), ("today", -30, False), ("endpoint", 0, False),
+        ("later", 1, False), ("protected", -7, True), ("undated", None, False),
+    ]
+    objects = []
+    for key, offset, protected in archive_times:
+        objects.append({"ObjectKey": key, "ObjectId": key, "ObjectName": key, "ObjectType": "Package",
+                        "SiteCode": "CAS", "SizeBytes": None, "IsProtected": protected,
+                        "LastArchivedUtc": None if offset is None else
+                        datetime(2026, 12, 20, tzinfo=timezone.utc) + timedelta(days=offset)})
+    monkeypatch.setattr(views, "datetime", FrozenDateTime)
+    monkeypatch.setattr(repo, "archived_objects", lambda: objects)
+    rows = _csv(client, "/deletion-plan/export.csv")
+    assert [(r["ObjectKey"], r["DueDate"], r["DueStatus"]) for r in rows] == [
+        ("overdue", "2026-12-19", "Overdue"), ("today", str(today), "Due today"),
+        ("endpoint", "2027-01-19", "Upcoming"),
+    ]
+    html = client.get("/deletion-plan").get_data(as_text=True)
+    assert "1 protected and 1 without an" in html
+    assert "2027-01-19 UTC" in html
+    assert not repo.transitions
+
+
+def test_exports_do_not_label_unavailable_reports_as_empty_csv():
+    client = make_app(DownRepository()).test_client()
+    for url in ("/work-queue?format=csv", "/deletion-plan/export.csv", "/objects?format=csv"):
+        response = client.get(url)
+        assert response.status_code == 503 and response.mimetype != "text/csv"
+
+
+def test_branding_serves_only_the_local_theme(client):
+    page = client.get("/")
+    assert 'href="/branding/theme.css"' in page.get_data(as_text=True)
+    assert "script-src 'none'" in page.headers["Content-Security-Policy"]
+    css = client.get("/branding/theme.css")
+    assert css.status_code == 200 and css.mimetype == "text/css" and b"#0d3a5d" in css.data
+    assert client.get("/branding/demo.js").status_code == 404
+
+
+def test_branding_script_is_served_and_wired_to_deletion_plan(client):
+    html = client.get("/deletion-plan").get_data(as_text=True)
+    assert '<script src="/static/branding.js" defer></script>' in html
+    assert 'data-review-filter="planned objects"' in html and "data-filter-toggle" in html
+    js = client.get("/static/branding.js")
+    assert js.status_code == 200 and b"data-review-filter" in js.data
+    assert "data-print" in client.get("/discovery?format=print").get_data(as_text=True)
 
 
 def test_archive_csv_group_has_script_columns(client):

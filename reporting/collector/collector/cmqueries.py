@@ -195,12 +195,32 @@ ARCHIVE_SECTIONS: dict[str, list[tuple[str, str]]] = {
     "UpdatePackage": _package_sections("SELECT * FROM vSMS_SoftwareUpdatesPackage_List WHERE PkgID = ?"),
     "TaskSequence": _package_sections("SELECT * FROM vSMS_TaskSequencePackageEx WHERE PkgID = ?") + [
         ("references", "SELECT * FROM v_TaskSequenceReferencesInfo WHERE PackageID = ?"),
+        ("referencedPackages",
+         "SELECT DISTINCT p.PackageID, p.Name, p.PkgSourcePath "
+         "FROM v_TaskSequenceReferencesInfo r JOIN v_Package p ON p.PackageID = r.ReferencePackageID "
+         "WHERE r.PackageID = ?"),
+        ("applicationReferences", "SELECT * FROM v_TaskSequenceAppReferencesInfo WHERE PackageID = ?"),
+        ("bootImage",
+         "SELECT b.PackageID, b.Name, b.PkgSourcePath FROM v_TaskSequencePackage ts "
+         "JOIN v_BootImagePackage b ON b.PackageID = ts.BootImageID WHERE ts.PackageID = ?"),
+        ("deploymentTargets",
+         "SELECT a.AdvertisementID, a.AdvertisementName, a.CollectionID, c.CollectionName "
+         "FROM v_Advertisement a LEFT JOIN v_Collections c ON c.CollectionID = a.CollectionID "
+         "WHERE a.PackageID = ?"),
     ],
     "Collection": [
         ("object", "SELECT * FROM v_Collections WHERE CollectionID = ?"),
         ("queryRules", "SELECT * FROM v_CollectionRuleQuery WHERE CollectionID = ?"),
         ("directRules", "SELECT * FROM v_CollectionRuleDirect WHERE CollectionID = ?"),
+        ("members", "SELECT ResourceID FROM v_FullCollectionMembership WHERE CollectionID = ?"),
+        ("limitedCollections", "SELECT CollectionID, CollectionName FROM v_Collections WHERE LimitToCollectionID = ?"),
+        ("collectionDependencies",
+         "SELECT d.SourceCollectionID, d.DependentCollectionID, d.RelationshipType "
+         "FROM vSMS_CollectionDependencies d CROSS JOIN (SELECT CAST(? AS nvarchar(8)) AS CollectionID) target "
+         "WHERE target.CollectionID IN (d.SourceCollectionID, d.DependentCollectionID)"),
         ("deployments", "SELECT * FROM fn_DeploymentSummary(1033) WHERE CollectionID = ?"),
+        ("settings", "SELECT * FROM v_CollectionSettings WHERE CollectionID = ?"),
+        ("maintenanceWindows", "SELECT * FROM v_ServiceWindow WHERE CollectionID = ?"),
     ],
     "ConfigurationItem": _CI_SECTIONS,
     "ConfigurationBaseline": _CI_SECTIONS,

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<title>SCCM Lifecycle Automation | Test</title>
+<link rel="stylesheet" href="theme.css"><script defer src="demo.js"></script>
+</head><body class="sccm-theme">
+<header class="top"><div class="wrap row"><strong class="brand">SCCM Lifecycle Automation</strong><span class="test">TEST ENVIRONMENT</span></div></header>
+<main><div class="hero"><div class="wrap"><h1>Device lifecycle</h1><p>Review inactive devices before scheduling retirement. This preview uses sample data only.</p></div></div>
+<section class="wrap panel" data-lifecycle-demo>
+<div class="row"><h2>Device inventory</h2><button type="button" class="primary" aria-pressed="false">Show review queue</button></div>
+<div class="scroll"><table aria-label="Sample SCCM inventory"><thead><tr><th>Device name</th><th>Collection</th><th>Last check-in</th><th>Status</th></tr></thead>
+<tbody>
+<tr data-review><td>LAB-WS-018</td><td>Engineering</td><td>93 days ago</td><td><span class="review">Needs review</span></td></tr>
+<tr><td>LAB-LT-024</td><td>Operations</td><td>2 hours ago</td><td>Active</td></tr>
+<tr data-review><td>LAB-LT-031</td><td>Operations</td><td>67 days ago</td><td><span class="review">Needs review</span></td></tr>
+<tr><td>LAB-WS-042</td><td>Engineering</td><td>Yesterday</td><td>Active</td></tr>
+</tbody></table></div>
+<p class="note" role="status">Showing 4 of 4 sample devices.</p></section></main></body></html>

@@ -15,7 +15,7 @@ from .cmqueries import archive_sections
 from .config import Settings
 from .db import CmReader, HkDb, dumps, jsonable_row, utc_now
 from .lifecycle import InvalidTransitionError, validate_transition
-from .mapping import parse_object_key
+from .mapping import parse_object_key, protection_note
 from .retire import RETIRED_PREFIX, SKIPPED_STATUSES, Runner, describe, retire_object
 
 log = logging.getLogger("collector.archive")
@@ -70,6 +70,10 @@ def run_archive(settings: Settings, object_key: str, actor: str, notes: str | No
         if not rows:
             return fail(f"Object {object_key} is not tracked in hk.ManagedObject.")
         managed = rows[0]
+        object_type = managed["ObjectType"]
+        requires_complete_snapshot = object_type in ("Collection", "TaskSequence")
+        if requires_complete_snapshot and managed.get("IsProtected"):
+            return fail(f"{object_key} is Protected (SkipAutomationRemoval); refusing to archive.")
         stage = managed["LifecycleStage"]
         if review_first and stage == "Discovered":
             review_started = utc_now()
@@ -97,6 +101,23 @@ def run_archive(settings: Settings, object_key: str, actor: str, notes: str | No
         finally:
             cm.close()
         primary = snapshot["configMgr"].get("object")
+        if requires_complete_snapshot and snapshot["errors"]:
+            issues = "; ".join(f"{section}: {message}" for section, message in sorted(snapshot["errors"].items()))
+            return fail(f"{object_key} snapshot is incomplete; refusing to archive: {issues}")
+        if object_type == "Collection" and primary:
+            if any(protection_note(row.get("CollectionComment")) for row in primary):
+                return fail(f"{object_key} has SkipAutomationRemoval in ConfigMgr; refusing to archive.")
+            built_in = primary[0].get("IsBuiltIn")
+            if built_in not in (0, 1):
+                return fail(f"{object_key} is missing the ConfigMgr IsBuiltIn flag; refusing to archive.")
+            if built_in:
+                return fail(f"{object_key} is a built-in collection; refusing to archive.")
+        if object_type == "TaskSequence" and primary:
+            package = snapshot["configMgr"]["package"]
+            if not package or "Description" not in package[0]:
+                return fail(f"{object_key} task sequence description could not be read; refusing to archive.")
+            if protection_note(package[0]["Description"]):
+                return fail(f"{object_key} has SkipAutomationRemoval in ConfigMgr; refusing to archive.")
         if not primary:
             msg = (f"{object_key} was not found in {settings.cm_database}"
                    + (f" ({snapshot['errors'].get('object')})" if snapshot["errors"].get("object") else ""))

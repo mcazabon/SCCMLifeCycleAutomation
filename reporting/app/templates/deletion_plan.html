@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Deletion Plan{% endblock %}
+{% block content %}
+<h1>Deletion Plan</h1>
+<p class="lead">Proposed deletion dates are {{ days }} calendar days after archival (UTC). This report does not schedule
+or perform deletions. An administrator must review and run any deletion separately.</p>
+{% if plan is none %}
+<p class="empty">The deletion plan is unavailable.</p>
+{% else %}
+<section class="card" data-review-filter="planned objects">
+  <h2>Overdue and upcoming through {{ through | dt }} UTC</h2>
+  <p>{{ plan | length | num }} eligible objects. {{ protected | num }} protected and {{ undated | num }} without an
+    archive date excluded.</p>
+  {% if plan %}
+  <div class="filter-bar">
+    <button type="button" class="btn btn-secondary" data-filter-toggle data-label-all="Show all planned objects"
+            aria-pressed="false" hidden>Show overdue and due today</button>
+    <p class="note" role="status">Showing {{ plan | length }} of {{ plan | length }} planned objects.</p>
+  </div>
+  <div class="table-wrap">
+    <table class="data">
+      <thead><tr><th>Object</th><th>Type</th><th>Object ID</th><th>Site</th><th>Archived (UTC)</th>
+        <th>Proposed deletion (UTC)</th><th>Status</th><th class="num">Size</th></tr></thead>
+      <tbody>
+      {% for row in plan %}
+        <tr{% if row.DueStatus != 'Upcoming' %} data-review{% endif %}>
+          <td><a href="{{ url_for('main.object_detail', key=row.ObjectKey) }}">{{ row.ObjectName or '(unnamed)' }}</a></td>
+          <td>{{ row.ObjectType }}</td><td class="mono">{{ row.ObjectId }}</td><td>{{ row.SiteCode }}</td>
+          <td>{{ row.LastArchivedUtc | dt }}</td><td>{{ row.DueDate | dt }}</td><td>{{ row.DueStatus }}</td>
+          <td class="num">{{ row.SizeBytes | bytes }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">No overdue or upcoming deletions are in the plan.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

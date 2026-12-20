@@ -48,6 +48,12 @@ $env:HK_SITE_CODE = 'XYZ'
 #    Once approved for removal, archive it by its exact ObjectKey from the site.
 .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -ObjectKey 'Package:XYZ00001' -Actor "$env:USERDOMAIN\$env:USERNAME"
 
+# Or archive a tracked collection by ID. Add -WhatIf to verify the target without running it.
+.\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -CollectionId 'XYZ00002' -Actor "$env:USERDOMAIN\$env:USERNAME"
+
+# Or archive a tracked task sequence with a snapshot of its direct associations.
+.\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -TaskSequenceId 'XYZ00003' -Actor "$env:USERDOMAIN\$env:USERNAME"
+
 # Objects archived from the reporting site (or whose rename failed) get the RETIRED_ prefix here.
 .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Retire -Actor "$env:USERDOMAIN\$env:USERNAME"
 ```
@@ -61,6 +67,28 @@ object. Name-based deletion inputs must use the `RETIRED_` name; Archive exports
 use it once the object has been renamed. Discovery queries ConfigMgr read-only but writes findings to the reporting database.
 If the collector fails, check the last diagnostic before the runner's exit-code
 message for the connection, permission, or query error.
+
+Collection archives require the collection to be tracked and **Under review**.
+The metadata snapshot captures direct associations: membership rules and member
+resource IDs, limiting and include/exclude collection relationships, targeted
+deployments, collection settings, maintenance windows, and a count of collection
+variables (not their values). Only the selected collection changes stage and
+gets the `RETIRED_` prefix. Related collections, deployments, and the software
+they reference are not changed. Protected and built-in collections are refused.
+If a snapshot section cannot be read, the collector refuses the archive and
+records the failed section in the Work Queue's archive process run.
+The relationship query requires `vSMS_CollectionDependencies`
+(`SourceCollectionID`, `DependentCollectionID`, and `RelationshipType`), as shown in
+[Microsoft's ConfigMgr SQL example](https://learn.microsoft.com/en-us/answers/questions/68690/how-can-i-find-what-collections-a-collection-is-a).
+
+Task sequence archives likewise require **Under review**. Use `-TaskSequenceId`
+or `-ObjectKey 'TaskSequence:XYZ00003'`. The snapshot captures the assigned boot
+image, package and application references (including child task sequence
+references exposed by ConfigMgr), parent task sequence references, deployments,
+and their target collections. It does not recursively expand child task sequences
+or resolve references chosen at runtime. The collector refuses a protected task
+sequence or an incomplete snapshot. Only the selected task sequence is archived
+and renamed; no associated object or content is changed.
 
 ### 3. Preview and delete an approved batch
 

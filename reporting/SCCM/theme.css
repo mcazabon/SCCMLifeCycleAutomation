@@ -1,0 +1,44 @@
+.sccm-theme, .reporting-theme {
+  --action:#006de3; --hover:#085da9; --accent:#059fdb; --navy:#0d3a5d;
+  --ink:#272727; --line:#d2d2d2; --surface:#f7f7f7;
+}
+.sccm-theme {
+  color:var(--ink);background:var(--surface);font:16px/1.5 "Segoe UI",Arial,sans-serif;
+}
+.sccm-theme *{box-sizing:border-box}
+.sccm-theme .wrap{width:min(1100px,92%);margin-inline:auto}
+.sccm-theme .row{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.sccm-theme .top{background:white;border-top:5px solid var(--accent);padding:20px 0;color:var(--navy)}
+.sccm-theme .brand{font-size:20px;letter-spacing:-.5px}
+.sccm-theme .test{font-size:12px;letter-spacing:1.3px;font-weight:bold;border:1px solid var(--accent);border-radius:24px;padding:5px 14px}
+.sccm-theme .hero{background:var(--navy);color:white;padding:46px 0 74px}
+.sccm-theme h1{font-weight:300;font-size:clamp(32px,5vw,52px);line-height:1.1;margin:0 0 14px;letter-spacing:-1.5px}
+.sccm-theme p{margin:0}
+.sccm-theme .panel{background:white;border:1px solid #ebeaeb;box-shadow:0 4px 16px #0d3a5d0c;border-radius:7px;margin-top:-32px;padding:clamp(16px,3vw,32px)}
+.sccm-theme h2{color:var(--navy);font-size:24px;margin:0}
+.sccm-theme .primary{font:700 15px "Segoe UI",Arial,sans-serif;border-radius:24px;padding:12px 22px;background:var(--action);color:white;border:0;cursor:pointer}
+.sccm-theme .primary:hover{background:var(--hover)}
+.sccm-theme :focus-visible{outline:3px solid var(--navy);outline-offset:3px}
+.sccm-theme .scroll{overflow:auto;margin:24px 0 16px}
+.sccm-theme table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:left}
+.sccm-theme :is(td,th){padding:15px 16px;border-bottom:1px solid var(--line)}
+.sccm-theme th{background:var(--surface);color:var(--navy);font-size:14px}
+.sccm-theme .review{background:#fff4db;color:#754700;font-weight:600;border-radius:3px;padding:4px 9px}
+.sccm-theme .note{color:#515151;font-size:14px}
+body.sccm-theme{margin:0}
+
+.reporting-theme {
+  --brand:var(--navy);
+  --bg:var(--surface);
+}
+.reporting-theme .topbar {
+  border-top:4px solid var(--accent);
+  min-height:60px;
+  height:auto;
+}
+.reporting-theme h1, .reporting-theme h2{color:var(--navy)}
+.reporting-theme main a:not(.stage-card), .reporting-theme .btn-link{color:var(--hover)}
+.reporting-theme .btn-primary, .reporting-theme main a.btn-primary{background:var(--action);color:white}
+.reporting-theme .btn-primary:hover{background:var(--hover);filter:none}
+.reporting-theme :focus-visible{outline:3px solid var(--navy);outline-offset:3px}
+.reporting-theme .topbar :focus-visible{outline-color:white}

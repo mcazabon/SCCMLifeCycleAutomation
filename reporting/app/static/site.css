@@ -37,6 +37,10 @@ code { background: #eef2f6; padding: 1px 4px; border-radius: 3px; }
 .topbar nav a:hover { opacity: 1; text-decoration: none; background: rgba(255,255,255,.06); }
 .topbar nav a.active { border-bottom-color: #9fd0ff; opacity: 1; }
 .user { font-size: .85em; opacity: .8; white-space: nowrap; }
+.page-exports { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: flex-end; margin-bottom: 12px; }
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 8px 0 12px; }
+[hidden] { display: none !important; }
+.filter-bar .note { margin: 0; color: var(--muted); font-size: .9em; }
 
 main { max-width: 1320px; margin: 0 auto; padding: 20px 24px 40px; }
 footer { max-width: 1320px; margin: 0 auto; padding: 0 24px 32px; color: var(--muted); font-size: .82em; }
@@ -81,6 +85,23 @@ h2 { font-size: 1.12em; margin: 0 0 12px; font-weight: 600; }
 .stage-count { font-size: 2em; font-weight: 600; line-height: 1.2; }
 .stage-size { font-size: .85em; color: var(--muted); }
 .arrow { align-self: center; font-size: 1.6em; color: #a9b4c0; }
+
+.print-view :is(.topbar nav, .user, main form, .pager, main nav.buttons) { display: none; }
+@media print {
+  @page { size: landscape; margin: 12mm; }
+  body.reporting-theme { background: #fff; print-color-adjust: exact; }
+  .topbar { color: var(--brand); background: #fff; padding-inline: 0; }
+  .topbar a { color: var(--brand); }
+  :is(.topbar nav, .user, .page-exports, main form, main .buttons, .pager, a.btn) { display: none !important; }
+  main, footer { padding-inline: 0; max-width: none; }
+  .grid-2 { display: block; }
+  .table-wrap { overflow: visible; }
+  table.data { min-width: 0; table-layout: auto; overflow-wrap: anywhere; }
+  table.data :is(th, td, .nowrap) { white-space: normal; }
+  thead { display: table-header-group; }
+  tr, .pie, .kpi, .stage-card { break-inside: avoid; }
+  h1, h2, summary { break-after: avoid; }
+}
 .stage-discovered { --st-color: var(--st-discovered); }
 .stage-underreview { --st-color: var(--st-underreview); }
 .stage-archived { --st-color: var(--st-archived); }

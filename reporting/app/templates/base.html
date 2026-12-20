@@ -5,9 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Dashboard{% endblock %} · SCCM Lifecycle Automation</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='site.css') }}">
+  <link rel="stylesheet" href="{{ url_for('main.branding', filename='theme.css') }}">
+  <script src="{{ url_for('static', filename='branding.js') }}" defer></script>
   <link rel="icon" href="data:,">
 </head>
-<body>
+<body class="reporting-theme{% if request.args.get('format') == 'print' %} print-view{% endif %}">
 <header class="topbar">
   <div class="brand">
     <span class="logo" aria-hidden="true">
@@ -23,6 +25,7 @@
     <a href="{{ url_for('main.discovery') }}" class="{{ 'active' if ep in ('main.discovery', 'main.rule_detail') }}">Discovery</a>
     <a href="{{ url_for('main.objects') }}" class="{{ 'active' if ep in ('main.objects', 'main.object_detail') }}">Objects</a>
     <a href="{{ url_for('main.archive') }}" class="{{ 'active' if ep == 'main.archive' }}">Archive</a>
+    <a href="{{ url_for('main.deletion_plan') }}"{% if ep == 'main.deletion_plan' %} class="active" aria-current="page"{% endif %}>Deletion Plan</a>
     <a href="{{ url_for('main.deletion') }}" class="{{ 'active' if ep == 'main.deletion' }}">Deletion</a>
     <a href="{{ url_for('main.testing') }}" class="{{ 'active' if ep == 'main.testing' }}">Testing</a>
   </nav>
@@ -47,6 +50,28 @@
 {% endif %}
 
 <main>
+  {% if ep in ('main.dashboard', 'main.work_queue', 'main.discovery', 'main.rule_detail', 'main.objects',
+               'main.object_detail', 'main.archive', 'main.deletion_plan', 'main.deletion', 'main.testing') %}
+    {% set args = request.args.to_dict() %}
+    <div class="page-exports" role="group" aria-label="Export report">
+      {% if request.args.get('format') == 'print' %}
+        <p>Use your browser’s Print command (<kbd>Ctrl</kbd>+<kbd>P</kbd>) and select <strong>Save as PDF</strong>.</p>
+        <button type="button" class="btn btn-primary" data-print hidden>Print / Save as PDF</button>
+        <a class="btn btn-secondary" href="?{{ dict(args, format='html') | urlencode }}">Back to report</a>
+      {% else %}
+        {% if not data_issues %}
+          {% if ep == 'main.archive' %}
+            <a class="btn btn-secondary" href="{{ url_for('main.archive_export') }}">Export CSV</a>
+          {% elif ep == 'main.deletion_plan' %}
+            <a class="btn btn-secondary" href="{{ url_for('main.deletion_plan_export') }}">Export CSV</a>
+          {% else %}
+            <a class="btn btn-secondary" href="?{{ dict(args, format='csv') | urlencode }}">Export CSV</a>
+          {% endif %}
+        {% endif %}
+        <a class="btn btn-secondary" href="?{{ dict(args, format='print') | urlencode }}">Print / Save as PDF</a>
+      {% endif %}
+    </div>
+  {% endif %}
   {% with messages = get_flashed_messages(with_categories=true) %}
     {% for category, message in messages %}
       <div class="flash flash-{{ category }}" role="status">{{ message }}</div>

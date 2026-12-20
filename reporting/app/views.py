@@ -7,9 +7,10 @@ import math
 import os
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from flask import (Blueprint, Response, abort, current_app, flash, g, jsonify,
-                   redirect, render_template, request, url_for)
+                   redirect, render_template, request, send_from_directory, url_for)
 
 from . import lifecycle as lc
 from .data import (DEFAULT_DIRECTION, DEFAULT_SORT, OBJECT_SORTS, DataUnavailable,
@@ -22,6 +23,7 @@ PIE_TYPES = (("Collection", "Collections"), ("TaskSequence", "Task sequences"),
              ("Package", "Packages"), ("Application", "Applications"))
 NOTES_MAX = 1000
 WORK_QUEUE_LIMIT = 20
+DELETION_PLAN_DAYS = 30
 
 
 def repo():
@@ -241,8 +243,12 @@ def dashboard():
     summary_rows = fetch("lifecycle summary", r.lifecycle_summary, default=[])
     summary = summarise(summary_rows)
     runs = fetch("run history", r.run_history, 1, default=[])
-    timeline = timeline_chart(fetch("lifecycle timeline", r.timeline, TIMELINE_DAYS, default=[]))
+    timeline_rows = fetch("lifecycle timeline", r.timeline, TIMELINE_DAYS, default=[])
     tests = fetch("script tests", r.script_tests, default=[])
+    if request.args.get("format") == "csv":
+        return _report_csv("dashboard", {"Lifecycle summary": summary_rows, "Lifecycle timeline": timeline_rows,
+                                         "Latest collection run": runs, "Script tests": tests})
+    timeline = timeline_chart(timeline_rows)
     return render_template(
         "dashboard.html",
         summary=summary,
@@ -275,6 +281,12 @@ def work_queue():
     exceptions = fetch("archive exceptions", r.archive_exceptions, WORK_QUEUE_LIMIT)
     protected = fetch("protected objects", r.objects,
                       ObjectQuery(protected=True, sort="stage", direction="asc", page_size=WORK_QUEUE_LIMIT))
+    if request.args.get("format") == "csv":
+        return _report_csv("work-queue", {
+            "Lifecycle summary": summary, "Stage activity and deletion audits": history, "Collection runs": runs,
+            "Stage process runs": stage_run_rows, "Scan warnings": diagnostics, "Archive exceptions": exceptions,
+            "Protected objects": protected.rows if protected else None,
+        })
     return render_template(
         "work_queue.html", stages=summarise(summary)["stages"] if summary is not None else None,
         activity=activity, runs=runs, stage_runs=stage_runs, diagnostics=diagnostics, exceptions=exceptions,
@@ -287,6 +299,8 @@ def discovery():
     r = repo()
     rules = fetch("discovery rules", r.rules, default=[])
     runs = fetch("run history", r.run_history, 50, default=[])
+    if request.args.get("format") == "csv":
+        return _report_csv("discovery", {"Rules": rules, "Run history": runs})
     return render_template("discovery.html", rules=rules, runs=runs,
                            total_findings=sum(int(x.get("OpenFindingCount") or 0) for x in rules))
 
@@ -303,6 +317,8 @@ def rule_detail(rule_id):
                     direction=request.args.get("dir", "asc"), page=request.args.get("page", 1),
                     page_size=current_app.config.get("HK_PAGE_SIZE", 50))
     page = fetch("objects", r.objects, q)
+    if request.args.get("format") == "csv":
+        return _report_csv("rule-objects", {"Objects": page.rows if page else None})
     return render_template("rule.html", rule=rule, page=page, query=q)
 
 
@@ -328,6 +344,8 @@ def objects():
     if q.stage and q.stage not in lc.STAGES:
         q.stage = None
     page = fetch("objects", r.objects, q)
+    if request.args.get("format") == "csv":
+        return _report_csv("objects", {"Objects": page.rows if page else None})
     types = fetch("object types", r.object_types, default=[])
     rules = fetch("discovery rules", r.rules, default=[])
     rule_names = sorted({x.get("RuleName") for x in rules if x.get("RuleName")})
@@ -344,6 +362,8 @@ def object_detail(key):
             return render_template("object_detail.html", obj=None, history=[], actions=()), 503
         abort(404)
     history = fetch("object history", r.object_history, key, default=[])
+    if request.args.get("format") == "csv":
+        return _report_csv("object-detail", {"Object": [obj], "History": history})
     return render_template("object_detail.html", obj=obj, history=history,
                            actions=lc.allowed_actions(obj.get("LifecycleStage"), bool(obj.get("IsProtected"))),
                            script=lc.deletion_script_path(obj.get("ObjectType"), obj.get("RuleNames")))
@@ -417,6 +437,33 @@ def _is_number(text: str) -> bool:
         return False
 
 
+def _csv_download(filename, header, rows):
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(header)
+    writer.writerows([_csv_cell(value) for value in row] for row in rows)
+    return Response(
+        "\ufeff" + buf.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
+
+
+def _report_csv(name, sections):
+    if g.get("data_issues"):
+        return Response("Some report data is unavailable; CSV was not generated.\r\n",
+                        status=503, mimetype="text/plain")
+    filename = f"{name}-{datetime.now(timezone.utc):%Y%m%d}.csv"
+    if len(sections) == 1:
+        rows = next(iter(sections.values())) or []
+        columns = list(dict.fromkeys(key for row in rows for key in row)) or ["ObjectKey"]
+        return _csv_download(filename, columns, ([row.get(key) for key in columns] for row in rows))
+    records = ((section, index, field, value)
+               for section, rows in sections.items() for index, row in enumerate(rows or (), 1)
+               for field, value in row.items())
+    return _csv_download(filename, ("Section", "Record", "Field", "Value"), records)
+
+
 @bp.route("/archive/export.csv")
 def archive_export():
     rows = fetch("archived objects", repo().archived_objects, default=None)
@@ -428,26 +475,66 @@ def archive_export():
     scripts = {lc.deletion_script(r.get("ObjectType"), r.get("RuleNames")) for r in rows}
     aliases = lc.script_csv_aliases(next(iter(scripts))) if group and len(scripts) == 1 else ()
     header = [a for a, _ in aliases] + list(BASE_CSV_COLUMNS)
-    buf = io.StringIO()
-    writer = csv.writer(buf, lineterminator="\r\n")
-    writer.writerow(header)
-    for r in rows:
-        values = [r.get(src) for _, src in aliases]
-        values += [r.get(c) if c != "DeletionScript" else lc.deletion_script(r.get("ObjectType"), r.get("RuleNames"))
-                   for c in BASE_CSV_COLUMNS]
-        writer.writerow([_csv_cell(v) for v in values])
+    def values(r):
+        return [r.get(src) for _, src in aliases] + [
+            r.get(c) if c != "DeletionScript" else lc.deletion_script(r.get("ObjectType"), r.get("RuleNames"))
+            for c in BASE_CSV_COLUMNS]
+
     safe_name = "".join(ch for ch in (group or "all") if ch.isalnum()) or "all"
-    filename = f"archived-{safe_name}-{datetime.now():%Y%m%d}.csv"
-    return Response(
-        "\ufeff" + buf.getvalue(),
-        mimetype="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
-    )
+    return _csv_download(f"archived-{safe_name}-{datetime.now():%Y%m%d}.csv", header, (values(r) for r in rows))
+
+
+@bp.route("/branding/<filename>")
+def branding(filename):
+    if filename != "theme.css":
+        abort(404)
+    return send_from_directory(Path(current_app.root_path).parent / "SCCM", filename)
+
+
+def _deletion_plan(rows, today: date):
+    horizon = today + timedelta(days=DELETION_PLAN_DAYS)
+    planned, protected, undated = [], 0, 0
+    for row in rows:
+        if row.get("IsProtected"):
+            protected += 1
+            continue
+        archived = row.get("LastArchivedUtc")
+        if archived is None:
+            undated += 1
+            continue
+        archive_date = (archived.astimezone(timezone.utc) if archived.tzinfo else archived).date()
+        due = archive_date + timedelta(days=DELETION_PLAN_DAYS)
+        if due <= horizon:
+            planned.append(dict(row, DueDate=due, DueStatus="Overdue" if due < today else
+                                "Due today" if due == today else "Upcoming"))
+    planned.sort(key=lambda row: (row["DueDate"], row["ObjectKey"]))
+    return planned, protected, undated
+
+
+@bp.route("/deletion-plan")
+@bp.route("/deletion-plan/export.csv", endpoint="deletion_plan_export")
+def deletion_plan():
+    export = request.endpoint == "main.deletion_plan_export"
+    rows = fetch("deletion plan", repo().archived_objects)
+    if rows is None:
+        if export:
+            return Response("The deletion plan is unavailable.\r\n", status=503, mimetype="text/plain")
+        return render_template("deletion_plan.html", plan=None, days=DELETION_PLAN_DAYS), 503
+    today = datetime.now(timezone.utc).date()
+    plan, protected, undated = _deletion_plan(rows, today)
+    if export:
+        header = ("ObjectKey", "ObjectType", "ObjectId", "ObjectName", "SiteCode", "LastArchivedUtc",
+                  "DueDate", "DueStatus", "SizeBytes")
+        return _csv_download(f"deletion-plan-{today}.csv", header, ([r.get(c) for c in header] for r in plan))
+    return render_template("deletion_plan.html", plan=plan, days=DELETION_PLAN_DAYS, protected=protected,
+                           undated=undated, through=today + timedelta(days=DELETION_PLAN_DAYS))
 
 
 @bp.route("/deletion")
 def deletion():
     rows = fetch("deleted objects", repo().deleted_objects, default=[])
+    if request.args.get("format") == "csv":
+        return _report_csv("deletion", {"Deleted objects": rows})
     by_type = _group_by_type(rows)
     return render_template("deletion.html", rows=rows, by_type=by_type, total=len(rows), total_size=_sum_size(rows),
                            max_type=max((len(v["rows"]) for v in by_type.values()), default=0))
@@ -456,6 +543,8 @@ def deletion():
 @bp.route("/testing")
 def testing():
     rows = fetch("script tests", repo().script_tests, default=[])
+    if request.args.get("format") == "csv":
+        return _report_csv("testing", {"Script tests": rows})
     return render_template("testing.html", rows=rows, totals=test_totals(rows))
 
 
