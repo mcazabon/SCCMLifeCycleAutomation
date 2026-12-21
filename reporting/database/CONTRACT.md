@@ -197,7 +197,7 @@ cd reporting\collector
 ..\.venv\Scripts\python.exe -m collector discover
 ..\.venv\Scripts\python.exe -m collector import-tests [path]      # default ..\..\tests\results\latest.json
 ..\.venv\Scripts\python.exe -m collector archive <ObjectKey> --actor <name> [--review-first] [--no-rename]
-..\.venv\Scripts\python.exe -m collector retire [--object <ObjectKey>] [--actor <name>]   # RETIRED_ prefix in ConfigMgr
+..\.venv\Scripts\python.exe -m collector retire [--object <ObjectKey>] [--actor <name>]   # RETIRED_ prefix + Retired folder in ConfigMgr
 ..\.venv\Scripts\python.exe -m pytest -q
 ```
 Set `HK_DB_CONN` and `CM_DB_CONN` to your reporting and read-only ConfigMgr connection

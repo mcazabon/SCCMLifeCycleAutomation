@@ -62,15 +62,23 @@ py -3.11 -m venv .\reporting\.venv
 # Or archive a tracked task sequence with a snapshot of its direct associations.
 .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -TaskSequenceId 'XYZ00003' -Actor "$env:USERDOMAIN\$env:USERNAME"
 
-# Objects archived from the reporting site (or whose rename failed) get the RETIRED_ prefix here.
+# Or archive every approved candidate at once: all UnderReview objects that are not Protected.
+# Discovered objects are left alone. -Actor defaults to you; -WhatIf lists what would be archived.
+.\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -Environment UAT -WhatIf
+.\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -Environment UAT
+
+# Objects archived from the reporting site (or whose rename/move failed) get the RETIRED_
+# prefix and are moved into the Retired console folder here.
 .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Retire -Actor "$env:USERDOMAIN\$env:USERNAME"
 ```
 
 Archived means approved for removal, not backed up. Archival snapshots metadata;
 it does not copy content files or remove anything from ConfigMgr. A successful
 Archive renames the object in ConfigMgr with the `RETIRED_` prefix (for example
-`RETIRED_Legacy Viewer`) using `PowerShell Scripts\Rename-CMArchivedObject.ps1`,
-so run it where the ConfigMgr console is installed with rights to modify the
+`RETIRED_Legacy Viewer`) and moves it into a `Retired` folder under its console
+node (for example `Package\Retired` or `DeviceCollection\Retired`, created if
+missing) using `PowerShell Scripts\Rename-CMArchivedObject.ps1`,
+so run it where the ConfigMgr console is installed with rights to modify and move the
 object. Name-based deletion inputs must use the `RETIRED_` name; Archive exports
 use it once the object has been renamed. Discovery queries ConfigMgr read-only but writes findings to the reporting database.
 If the collector fails, check the last diagnostic before the runner's exit-code
@@ -85,6 +93,15 @@ gets the `RETIRED_` prefix. Related collections, deployments, and the software
 they reference are not changed. Protected and built-in collections are refused.
 If a snapshot section cannot be read, the collector refuses the archive and
 records the failed section in the Work Queue's archive process run.
+
+Collections are tracked by their collection ID (`v_Collections.SiteID`, for
+example `Collection:CAS00046`). Earlier versions stored the internal
+`v_Collections.CollectionID` number (`Collection:46`), which ConfigMgr cmdlets
+cannot find. Discover re-keys those records at the start of each run, keeping
+their findings, lifecycle history and archive records; if the collection was
+already re-discovered under its new key, the records are merged and the later
+lifecycle stage is kept (an Excluded record is left Excluded). Run Retire afterwards to rename and move them.
+Reconcile skips any record it could not re-key.
 The relationship query requires `vSMS_CollectionDependencies`
 (`SourceCollectionID`, `DependentCollectionID`, and `RelationshipType`), as shown in
 [Microsoft's ConfigMgr SQL example](https://learn.microsoft.com/en-us/answers/questions/68690/how-can-i-find-what-collections-a-collection-is-a).
@@ -99,6 +116,33 @@ sequence or an incomplete snapshot. Only the selected task sequence is archived
 and renamed; no associated object or content is changed.
 
 ### 3. Preview and delete an approved batch
+
+#### Delete every due archived object (from the reporting database)
+
+With no `-Group`, Delete reads the reporting database. It covers every **Archived** object
+that is not Protected and was archived at least 30 days ago, which is the same list as the
+**Deletion Plan** tab once those objects are due. Without `-Apply` it only lists them. With
+`-Apply` and confirmation, each object is deleted from ConfigMgr by
+[Remove-CMArchivedObject.ps1](PowerShell%20Scripts/Remove-CMArchivedObject.ps1) and moved
+to **Deleted**. A single process run is recorded on the Work Queue tab.
+
+- Before deleting, the script re-reads the object's comment or description. If it contains
+  `SkipAutomationRemoval`, the object is skipped.
+- Objects already missing from ConfigMgr are left for Reconcile to mark Deleted.
+- Content source folders are **not** deleted.
+- Deployments are not deleted; use the `-Group` deployment scripts below.
+- ConfigMgr refuses to delete objects that are still deployed or referenced, so remove
+  those dependencies first. These objects are reported as failed, and the rest of the run
+  continues.
+
+`-Actor` defaults to the current user.
+
+```powershell
+.\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Environment UAT          # preview the due objects
+.\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Environment UAT -Apply   # delete them
+```
+
+#### Delete a prepared group (deletion scripts with configured inputs)
 
 Export **one group at a time** from the reporting site's **Archive** page.
 Prepare the corresponding script's input as listed below. For scripts that use a
@@ -180,6 +224,42 @@ To save the same report as CSV, use an explicit filesystem path:
 & 'C:\Projects\ConfigMgrHousekeeping\Get-CMRetiredApplicationReport.ps1' |
     Export-Csv -LiteralPath 'C:\Projects\ConfigMgrHousekeeping\retired-applications.csv' -NoTypeInformation
 ```
+
+## Lifecycle test data
+
+`PowerShell Scripts\New-CMLifecycleTestData.ps1` creates a test set in the site
+(CAS) for exercising each lifecycle stage. Every name starts with `-Prefix`
+(default `HKTEST`):
+
+- **Collection set.** `HKTEST Lifecycle Collection` has 0 members and Available
+  deployments of active, retired, already-`RETIRED_` and protected applications
+  and packages. `HKTEST Protected Collection` has `SkipAutomationRemoval` in its
+  comment.
+- **Task sequence set.** `HKTEST Lifecycle TaskSequence` is not deployed. Its
+  steps install an active and a retired application and an active and a
+  `RETIRED_` package. `HKTEST Protected TaskSequence` has
+  `SkipAutomationRemoval` in its description.
+- **Controls.** One application and one package are neither deployed nor
+  referenced by a task sequence.
+
+The script reads the site from `Library\Resources.xml` for `-Environment`
+(default UAT), or from `-SiteCode` and `-SiteServer`. It refuses PROD unless you
+pass `-AllowProduction`. Re-running it reuses existing objects, including ones
+the Archive stage has already renamed `RETIRED_`.
+
+When it finishes, it writes a manifest CSV listing each object's status and the
+expected discovery rule and archive result. It also prints the Discover, Archive
+(`-CollectionId` and `-TaskSequenceId`) and Retire commands to run next.
+
+```powershell
+& '.\PowerShell Scripts\New-CMLifecycleTestData.ps1' -Environment UAT -WhatIf
+& '.\PowerShell Scripts\New-CMLifecycleTestData.ps1' -Environment UAT
+# Remove the whole test set (task sequences, deployments, apps, packages, collections)
+& '.\PowerShell Scripts\New-CMLifecycleTestData.ps1' -Environment UAT -Remove
+```
+
+Packages have no native retired state. In this tool, a package counts as
+retired when its name starts with `RETIRED_`.
 
 ## Local test
 

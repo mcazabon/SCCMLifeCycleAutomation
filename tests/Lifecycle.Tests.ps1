@@ -76,6 +76,31 @@ Set-Location -LiteralPath $PSScriptRoot
         { & $runner -Stage Retire -TaskSequenceId 'XYZ00003' -WhatIf } | Should Throw 'only be used with -Stage Archive'
     }
 
+    It 'archives every approved candidate when no target is given, as the current user by default' {
+        $output = & $runner -Stage Archive -PythonPath $python -Confirm:$false
+        $output[1] | Should Be "-m collector archive --all --actor $env:USERDOMAIN\$env:USERNAME"
+        $output = & $runner -Stage Archive -Actor 'Lifecycle Reviewer' -PythonPath $python -Confirm:$false
+        $output[1] | Should Be '-m collector archive --all --actor "Lifecycle Reviewer"'
+    }
+
+    It 'lists bulk archive candidates with -WhatIf instead of archiving them' {
+        $output = & $runner -Stage Archive -Actor 'Reviewer' -PythonPath $python -WhatIf
+        $output[1] | Should Be '-m collector archive --all --actor Reviewer --dry-run'
+    }
+
+    It 'previews deletion of every due archived object unless -Apply is given' {
+        $output = & $runner -Stage Delete -Actor 'Reviewer' -PythonPath $python
+        $output[1] | Should Be '-m collector delete --actor Reviewer --dry-run'
+        $output = & $runner -Stage Delete -Actor 'Reviewer' -Apply -PythonPath $python -WhatIf
+        $output[1] | Should Be '-m collector delete --actor Reviewer --dry-run'
+    }
+
+    It 'deletes every due archived object with -Apply, as the current user by default' {
+        $output = & $runner -Stage Delete -Apply -PythonPath $python -Confirm:$false
+        $output[1] | Should Be "-m collector delete --actor $env:USERDOMAIN\$env:USERNAME"
+        { & $runner -Stage Delete -Group Package -Actor 'Reviewer' -WhatIf } | Should Throw 'cannot be combined with -Group'
+    }
+
     It 'runs the RETIRED_ rename sweep, optionally for one object' {
         (& $runner -Stage Retire -PythonPath $python -Confirm:$false)[1] | Should Be '-m collector retire'
         $output = & $runner -Stage Retire -ObjectKey 'Package:XYZ00001' -Actor 'Lifecycle Reviewer' -PythonPath $python -Confirm:$false

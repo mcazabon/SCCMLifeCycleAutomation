@@ -1,13 +1,18 @@
 #####################################################################
 ##                                                                 ##
 ## Renames an archived ConfigMgr object by adding a retirement     ##
-## prefix (default RETIRED_) to its name.                          ##
+## prefix (default RETIRED_) to its name, then moves it into the   ##
+## retired console folder (default "Retired", created if missing)  ##
+## under the object's node, e.g. Package\Retired.                  ##
 ##                                                                 ##
 ## Called by `python -m collector archive` after a successful      ##
 ## archive and by `python -m collector retire`. Writes one JSON    ##
-## line: ObjectType, ObjectId, OldName, NewName, Status, Message.  ##
+## line: ObjectType, ObjectId, OldName, NewName, Status, Message,  ##
+## FolderPath, FolderStatus, FolderMessage.                        ##
 ## Status: Renamed | AlreadyRetired | WhatIf | NotFound |          ##
 ##         Ambiguous | NotSupported | Failed                       ##
+## FolderStatus: Moved | AlreadyInFolder | WhatIf | NotSupported | ##
+##               Failed | Skipped (rename did not succeed)         ##
 ##                                                                 ##
 ## Must be run where the ConfigurationManager module is installed. ##
 ##                                                                 ##
@@ -18,13 +23,31 @@ param(
     [string]$ObjectType,
     [string]$ObjectId,
     [ValidatePattern('^[A-Za-z0-9_-]+$')]
-    [string]$Prefix = 'RETIRED_'
+    [string]$Prefix = 'RETIRED_',
+    [ValidatePattern('^[A-Za-z0-9_ -]+$')]
+    [string]$RetiredFolder = 'Retired'
 )
 
-$Result = [ordered]@{ ObjectType = $ObjectType; ObjectId = $ObjectId; OldName = $null; NewName = $null; Status = 'Failed'; Message = $null }
+$Result = [ordered]@{ ObjectType = $ObjectType; ObjectId = $ObjectId; OldName = $null; NewName = $null; Status = 'Failed'; Message = $null
+                      FolderPath = $null; FolderStatus = 'Skipped'; FolderMessage = $null }
 
 # Object types whose display name is LocalizedDisplayName rather than Name
 $LocalizedNameTypes = @('Application', 'ConfigurationItem', 'ConfigurationBaseline', 'SoftwareUpdateGroup')
+
+# Console folder node (site drive root) for each object type; collections depend on CollectionType
+$FolderRoots = @{
+    Application           = 'Application'
+    Package               = 'Package'
+    DriverPackage         = 'DriverPackage'
+    TaskSequence          = 'TaskSequence'
+    BootImage             = 'BootImage'
+    OSImage               = 'OperatingSystemImage'
+    OSUpgradePackage      = 'OperatingSystemInstaller'
+    ConfigurationItem     = 'ConfigurationItem'
+    ConfigurationBaseline = 'ConfigurationBaseline'
+}
+# Types identified by ModelName (others by PackageID/CollectionID) when listing folder contents
+$ModelNameTypes = @('Application', 'ConfigurationItem', 'ConfigurationBaseline')
 
 Try
 {
@@ -115,6 +138,67 @@ Try
                     $Result.Status = 'Renamed'
                     $Result.Message = "Renamed '$OldName' to '$NewName'."
                 }
+            }
+
+            If ('Renamed', 'AlreadyRetired' -contains $Result.Status)
+            {
+                Try
+                {
+                    $Root = If ($ObjectType -eq 'Collection')
+                    {
+                        Switch ([int]$Object.CollectionType) { 1 { 'UserCollection' } 2 { 'DeviceCollection' } Default { $null } }
+                    }
+                    Else { $FolderRoots[$ObjectType] }
+                    If (-not $Root)
+                    {
+                        $Result.FolderStatus = 'NotSupported'
+                        $Result.FolderMessage = "$ObjectType objects are not moved into a console folder."
+                    }
+                    Else
+                    {
+                        $RootPath = "$($SiteCode):\$Root"
+                        $FolderPath = "$RootPath\$RetiredFolder"
+                        $Result.FolderPath = $FolderPath
+                        $IdProperty = If ($ModelNameTypes -contains $ObjectType) { 'ModelName' } ElseIf ($ObjectType -eq 'Collection') { 'CollectionID' } Else { 'PackageID' }
+                        $FolderExists = Test-Path -Path $FolderPath
+                        $InFolder = @(If ($FolderExists)
+                        {
+                            Get-ChildItem -Path $FolderPath -ErrorAction Stop | Where-Object { [string]$_.$IdProperty -eq [string]$Object.$IdProperty }
+                        })
+
+                        If ($InFolder.Count -gt 0)
+                        {
+                            $Result.FolderStatus = 'AlreadyInFolder'
+                            $Result.FolderMessage = "Already in '$FolderPath'."
+                        }
+                        ElseIf (-not $PSCmdlet.ShouldProcess("$ObjectType '$($Result.NewName)' ($ObjectId)", "Move to folder '$FolderPath'"))
+                        {
+                            $Result.FolderStatus = 'WhatIf'
+                            $Result.FolderMessage = 'Folder move skipped (WhatIf/Confirm).'
+                        }
+                        Else
+                        {
+                            If (-not $FolderExists)
+                            {
+                                [void](New-Item -Path $RootPath -Name $RetiredFolder -ErrorAction Stop)
+                            }
+                            Move-CMObject -FolderPath $FolderPath -InputObject $Object -ErrorAction Stop
+                            $Result.FolderStatus = 'Moved'
+                            $Result.FolderMessage = "Moved to '$FolderPath'."
+                        }
+                    }
+                }
+                Catch
+                {
+                    # The rename stands; only the folder move is reported as failed
+                    $Result.FolderStatus = 'Failed'
+                    $Result.FolderMessage = "$_"
+                }
+            }
+            ElseIf ($Result.Status -eq 'WhatIf')
+            {
+                $Result.FolderStatus = 'WhatIf'
+                $Result.FolderMessage = "Would move to the '$RetiredFolder' folder."
             }
         }
     }

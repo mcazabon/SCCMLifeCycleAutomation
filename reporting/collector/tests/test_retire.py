@@ -47,8 +47,10 @@ def ps_runner(*results, calls=None):
     return run
 
 
-def renamed(old, new):
-    return {"Status": "Renamed", "OldName": old, "NewName": new, "Message": f"Renamed '{old}' to '{new}'."}
+def renamed(old, new, folder="Moved"):
+    return {"Status": "Renamed", "OldName": old, "NewName": new, "Message": f"Renamed '{old}' to '{new}'.",
+            "FolderStatus": folder, "FolderPath": "CAS:\\Package\\Retired",
+            "FolderMessage": "Access denied" if folder == "Failed" else None}
 
 
 def name_updates(hk):
@@ -69,11 +71,24 @@ def test_successful_archive_renames_with_retired_prefix(monkeypatch):
     assert archive.run_archive(SETTINGS, "Package:CAS00001", "EXAMPLE\\admin", runner=runner) == 0
     cmd = calls[0]
     assert cmd[cmd.index("-File") + 1].endswith("Rename-CMArchivedObject.ps1")
-    assert cmd[cmd.index("-ObjectType") + 1:cmd.index("-ObjectType") + 6] == [
-        "Package", "-ObjectId", "CAS00001", "-Prefix", "RETIRED_"]
+    assert cmd[cmd.index("-ObjectType") + 1:cmd.index("-ObjectType") + 8] == [
+        "Package", "-ObjectId", "CAS00001", "-Prefix", "RETIRED_", "-RetiredFolder", "Retired"]
     assert len(name_updates(hk)) == 1
     assert summary(hk) == [("Archived", "Succeeded", 1, 0)]
     assert "'Legacy Viewer' -> 'RETIRED_Legacy Viewer'" in hk.stage_runs[0]["Notes"]
+    assert "Moved to 'CAS:\\Package\\Retired'" in hk.stage_runs[0]["Notes"]
+
+
+def test_failed_folder_move_keeps_rename_but_reports_partial(monkeypatch):
+    hk = FakeHk(objects=[under_review()])
+    monkeypatch.setattr(archive, "HkDb", lambda _conn: hk)
+    monkeypatch.setattr(archive, "CmReader", ArchiveCm)
+    runner = ps_runner(renamed("Legacy Viewer", "RETIRED_Legacy Viewer", folder="Failed"))
+    assert archive.run_archive(SETTINGS, "Package:CAS00001", "EXAMPLE\\admin", runner=runner) == 0
+    assert len(name_updates(hk)) == 1
+    assert summary(hk) == [("Archived", "PartiallySucceeded", 1, 0)]
+    notes = hk.stage_runs[0]["Notes"]
+    assert "NOT moved to the Retired folder (Failed): Access denied" in notes and "collector retire --object" in notes
 
 
 def test_failed_rename_keeps_archive_but_reports_partial(monkeypatch):
@@ -140,8 +155,8 @@ def test_task_sequence_archive_captures_related_objects_without_retiring_them(
             INSERT INTO v_Advertisement VALUES
                 ('CAS00007', 'Selected deployment', 'CAS00008', 'CAS00003'),
                 ('CAS00009', 'Other deployment', 'CAS00010', 'CAS00006');
-            CREATE TABLE v_Collections (CollectionID TEXT, CollectionName TEXT);
-            INSERT INTO v_Collections VALUES ('CAS00008', 'Pilot'), ('CAS00010', 'Other');
+            CREATE TABLE v_Collections (CollectionID INTEGER, SiteID TEXT, CollectionName TEXT);
+            INSERT INTO v_Collections VALUES (8, 'CAS00008', 'Pilot'), (10, 'CAS00010', 'Other');
         """)
         if protected:
             db.execute("UPDATE v_Package SET Description = 'SkipAutomationRemoval' WHERE PackageID = ?", [task_id])
@@ -186,7 +201,7 @@ def test_rename_script_problems_become_failed_results():
     assert res.status == "Failed"
 
 
-def test_retire_sweep_renames_only_unprefixed_archived_objects(monkeypatch):
+def test_retire_sweep_renames_and_moves_every_archived_object(monkeypatch):
     objs = [
         {"ObjectKey": "Package:CAS00001", "ObjectType": "Package", "ObjectId": "CAS00001",
          "ObjectName": "Legacy Viewer", "LifecycleStage": "Archived"},
@@ -201,11 +216,25 @@ def test_retire_sweep_renames_only_unprefixed_archived_objects(monkeypatch):
     calls = []
     monkeypatch.setattr(retire, "HkDb", lambda _conn: hk)
     runner = ps_runner(renamed("Legacy Viewer", "RETIRED_Legacy Viewer"),
+                       {"Status": "AlreadyRetired", "OldName": "retired_Old Pilots", "NewName": "retired_Old Pilots",
+                        "FolderStatus": "Moved", "FolderPath": "CAS:\\DeviceCollection\\Retired"},
                        {"Status": "NotSupported", "Message": "Deployments have no editable name."}, calls=calls)
     assert retire.run_retire(SETTINGS, "collector", runner=runner) == 0
-    assert [c[c.index("-ObjectId") + 1] for c in calls] == ["CAS00001", "16777301"]
+    assert [c[c.index("-ObjectId") + 1] for c in calls] == ["CAS00001", "CAS00101", "16777301"]
     assert len(name_updates(hk)) == 1
-    assert summary(hk) == [("Archived", "Succeeded", 1, 0)]
+    assert summary(hk) == [("Archived", "Succeeded", 2, 0)]
+    assert "Moved to 'CAS:\\DeviceCollection\\Retired'" in hk.stage_runs[0]["Notes"]
+
+
+def test_retire_sweep_counts_a_failed_folder_move_as_failed(monkeypatch):
+    obj = {"ObjectKey": "Package:CAS00001", "ObjectType": "Package", "ObjectId": "CAS00001",
+           "ObjectName": "RETIRED_Legacy Viewer", "LifecycleStage": "Archived"}
+    hk = RetireHk(objects=[obj])
+    monkeypatch.setattr(retire, "HkDb", lambda _conn: hk)
+    runner = ps_runner({"Status": "AlreadyRetired", "NewName": "RETIRED_Legacy Viewer",
+                        "FolderStatus": "Failed", "FolderMessage": "Folder not found"})
+    assert retire.run_retire(SETTINGS, "collector", runner=runner) == 1
+    assert summary(hk) == [("Archived", "Failed", 0, 1)]
 
 
 def test_retire_single_object_must_be_archived(monkeypatch):

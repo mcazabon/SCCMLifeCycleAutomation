@@ -4,11 +4,18 @@
     Runs one stage of the ConfigMgr housekeeping lifecycle.
 
 .DESCRIPTION
-    Run Discover, move approved objects to UnderReview in the reporting site,
-    and run Archive once per object. A successful Archive renames the object in
-    ConfigMgr with the RETIRED_ prefix; run Retire to rename objects archived from
-    the reporting site (or to retry a failed rename). Prepare the existing deletion script from
-    the matching Archive export, preview Delete, then use -Apply to run it.
+    Run Discover, move approved objects to UnderReview in the reporting site, then run
+    Archive. With no -ObjectKey, -CollectionId or -TaskSequenceId, Archive processes every
+    UnderReview object in the reporting database that is not Protected (SkipAutomationRemoval),
+    one at a time; Discovered objects are never archived. -Actor defaults to the current user.
+    Use -WhatIf to list the objects a bulk Archive would process. A successful Archive renames the object in
+    ConfigMgr with the RETIRED_ prefix and moves it into the Retired console folder; run Retire to do this
+    for objects archived from the reporting site (or to retry a failed rename or move). With no -Group, Delete lists every Archived
+    object that is not Protected and was archived at least 30 days ago (the Deletion Plan); add -Apply
+    to delete them from ConfigMgr and move them to Deleted. Each object's comment or description is
+    re-checked for SkipAutomationRemoval first, and content source folders are not deleted. With -Group,
+    Delete runs the existing deletion script with the inputs configured in it: prepare it from the
+    matching Archive export, preview Delete, then use -Apply to run it.
     Run Reconcile to identify archived objects no longer present in ConfigMgr.
     Connections come from HK_DB_CONN and CM_DB_CONN when they are set in this session;
     otherwise from the -Environment (default UAT) nodes in Library\Resources.xml. For Delete,
@@ -21,6 +28,12 @@
     .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Discover -Environment PROD
 
 .EXAMPLE
+    .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -Environment UAT -WhatIf
+
+.EXAMPLE
+    .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -Environment UAT
+
+.EXAMPLE
     .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Archive -ObjectKey 'Package:XYZ00001' -Actor "$env:USERDOMAIN\$env:USERNAME"
 
 .EXAMPLE
@@ -31,6 +44,12 @@
 
 .EXAMPLE
     .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Retire -Actor "$env:USERDOMAIN\$env:USERNAME"
+
+.EXAMPLE
+    .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Environment UAT
+
+.EXAMPLE
+    .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Environment UAT -Apply
 
 .EXAMPLE
     .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Group Package
@@ -86,8 +105,11 @@ function Use-HKResourceSettings {
     if ([string]::IsNullOrWhiteSpace($env:HK_ENVIRONMENT)) { $env:HK_ENVIRONMENT = $Environment; 'HK_ENVIRONMENT' }
 }
 
-if ($Stage -notin 'Archive', 'Retire' -and ($PSBoundParameters.ContainsKey('ObjectKey') -or $PSBoundParameters.ContainsKey('Actor'))) {
-    throw '-ObjectKey and -Actor are only valid with -Stage Archive or Retire.'
+if ($Stage -notin 'Archive', 'Retire', 'Delete' -and $PSBoundParameters.ContainsKey('Actor')) {
+    throw '-Actor is only valid with -Stage Archive, Retire or Delete.'
+}
+if ($Stage -notin 'Archive', 'Retire' -and $PSBoundParameters.ContainsKey('ObjectKey')) {
+    throw '-ObjectKey is only valid with -Stage Archive or Retire.'
 }
 if ($PSBoundParameters.ContainsKey('CollectionId') -and ($Stage -ne 'Archive' -or $PSBoundParameters.ContainsKey('ObjectKey'))) {
     throw '-CollectionId can only be used with -Stage Archive and cannot be combined with -ObjectKey.'
@@ -100,7 +122,8 @@ if ($Stage -ne 'Delete' -and ($PSBoundParameters.ContainsKey('Group') -or $Apply
     throw '-Group and -Apply are only valid with -Stage Delete.'
 }
 
-if ($Stage -eq 'Delete') {
+if ($Stage -eq 'Delete' -and $Group) {
+    if ($PSBoundParameters.ContainsKey('Actor')) { throw '-Actor cannot be combined with -Group: the deletion scripts do not record an actor.' }
     $scripts = @{
         ApplicationDeployment        = 'Delete-CMApplicationDeployments.ps1'
         PackageDeployment            = 'Delete-CMPackageDeployments.ps1'
@@ -114,7 +137,6 @@ if ($Stage -eq 'Delete') {
         ComplianceItem               = 'Delete-CMComplianceItems.ps1'
     }
 
-    if (-not $Group) { throw '-Stage Delete requires -Group.' }
     $scriptPath = Join-Path $PSScriptRoot "PowerShell Scripts\$($scripts[$Group])"
     $preview = -not $Apply -or $WhatIfPreference
     if (-not $preview -and -not $PSCmdlet.ShouldProcess($scriptPath, 'Run deletion with the inputs configured in this script')) {
@@ -136,22 +158,48 @@ if ($Stage -eq 'Delete') {
 
 $collectorArgs = @('discover')
 $target = 'housekeeping reporting database'
+$archiveAll = $false
 if ($Stage -eq 'Archive') {
     if ($CollectionId) { $ObjectKey = "Collection:$($CollectionId.ToUpperInvariant())" }
     if ($TaskSequenceId) { $ObjectKey = "TaskSequence:$($TaskSequenceId.ToUpperInvariant())" }
-    if ([string]::IsNullOrWhiteSpace($ObjectKey) -or [string]::IsNullOrWhiteSpace($Actor)) {
-        throw '-Stage Archive requires -Actor and one of -ObjectKey, -CollectionId, or -TaskSequenceId.'
+    if ([string]::IsNullOrWhiteSpace($Actor)) { $Actor = "$env:USERDOMAIN\$env:USERNAME" }
+    if ([string]::IsNullOrWhiteSpace($ObjectKey)) {
+        $archiveAll = $true
+        $collectorArgs = @('archive', '--all', '--actor', $Actor)
+        $target = "every UnderReview (approved) object that is not Protected, as $Actor"
     }
-    $collectorArgs = @('archive', $ObjectKey, '--actor', $Actor)
-    $target = $ObjectKey
+    else {
+        $collectorArgs = @('archive', $ObjectKey, '--actor', $Actor)
+        $target = $ObjectKey
+    }
 }
 if ($Stage -eq 'Retire') {
     $collectorArgs = @('retire')
     if (-not [string]::IsNullOrWhiteSpace($ObjectKey)) { $collectorArgs += @('--object', $ObjectKey); $target = $ObjectKey }
     if (-not [string]::IsNullOrWhiteSpace($Actor)) { $collectorArgs += @('--actor', $Actor) }
 }
+$deletePreview = $false
+if ($Stage -eq 'Delete') {
+    if ([string]::IsNullOrWhiteSpace($Actor)) { $Actor = "$env:USERDOMAIN\$env:USERNAME" }
+    $collectorArgs = @('delete', '--actor', $Actor)
+    $target = "every Archived object that is not Protected and was archived at least 30 days ago, as $Actor"
+    # Like the -Group scripts, Delete only lists the due objects unless -Apply is given.
+    $deletePreview = -not $Apply -or $WhatIfPreference
+}
 
-if ($PSCmdlet.ShouldProcess($target, "Run $Stage")) {
+if ($deletePreview) {
+    $collectorArgs += '--dry-run'
+    $proceed = $true
+}
+else {
+    $proceed = $PSCmdlet.ShouldProcess($target, "Run $Stage")
+}
+if (-not $proceed -and $WhatIfPreference -and $archiveAll) {
+    # -WhatIf on a bulk archive lists the candidates from the reporting database without changing anything.
+    $collectorArgs += '--dry-run'
+    $proceed = $true
+}
+if ($proceed) {
     $resourceVars = @(Use-HKResourceSettings)
     try {
         $missingSettings = @('HK_DB_CONN', 'CM_DB_CONN' | Where-Object {

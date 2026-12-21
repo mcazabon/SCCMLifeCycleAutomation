@@ -1,8 +1,9 @@
 """Lifecycle model: stages, allowed site actions and deletion-script guidance.
 
 The site may only move objects through the review/archive/exclude steps.
-``Deleted`` is set exclusively by the collector's reconciliation after the
-PowerShell deletion scripts have removed an object from ConfigMgr.
+``Deleted`` is set only by the collector: by ``collector delete`` after it removes a
+due archived object from ConfigMgr, or by reconciliation after the PowerShell
+deletion scripts have removed an object.
 """
 from __future__ import annotations
 

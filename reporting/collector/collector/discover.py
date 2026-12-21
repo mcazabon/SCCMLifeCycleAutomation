@@ -23,6 +23,72 @@ DISCOVERY_PROCESS = "Discovery scan (collector discover)"
 RECONCILE_PROCESS = "Deletion reconciliation (collector discover)"
 RECONCILE_MARK_FAILED = "Reconcile: failed to mark"
 
+# Earlier versions keyed collections by v_Collections.CollectionID (an internal integer)
+# instead of SiteID (the collection ID, e.g. CAS00046); migrate_legacy_collection_keys fixes them.
+LEGACY_COLLECTION_SQL = ("SELECT ObjectKey, ObjectId, LifecycleStage, StageChangedUtc FROM hk.ManagedObject "
+                         "WHERE ObjectType = N'Collection'")
+COLLECTION_SITE_IDS_SQL = "SELECT CollectionID, SiteID FROM v_Collections"
+MANAGED_OBJECT_COPY_COLUMNS = ("ObjectType, ObjectName, SiteCode, ContentSource, SizeBytes, FirstDiscoveredUtc, "
+                               "LastSeenUtc, LifecycleStage, StageChangedUtc, IsProtected, ProtectionNote, "
+                               "ProtectionCheckedUtc")
+OBJECT_KEY_CHILD_TABLES = ("hk.DiscoveryFinding", "hk.LifecycleEvent", "hk.ArchiveRecord")
+
+
+def is_legacy_collection(object_type: str, object_id: Any) -> bool:
+    return object_type == "Collection" and str(object_id).strip().isdigit()
+
+
+def migrate_legacy_collection_keys(hk: HkDb, cm: CmReader) -> list[str]:
+    """Re-key Collection:<internal int> objects to Collection:<SiteID>, keeping their history.
+
+    Findings, lifecycle events and archive records move to the new key. If the new key is
+    already tracked, the legacy row is merged into it, keeping the further lifecycle stage.
+    Returns run notes; never raises.
+    """
+    notes: list[str] = []
+    try:
+        legacy = [r for r in hk.query(LEGACY_COLLECTION_SQL) if is_legacy_collection("Collection", r["ObjectId"])]
+        hk.commit()
+        if not legacy:
+            return notes
+        site_ids = {str(r["CollectionID"]).strip(): str(r["SiteID"]).strip()
+                    for r in cm.query(COLLECTION_SITE_IDS_SQL) if r.get("CollectionID") is not None and r.get("SiteID")}
+    except Exception as exc:
+        hk.rollback()
+        return [f"Collection key migration skipped: {type(exc).__name__}: {exc}"]
+
+    migrated = 0
+    for row in legacy:
+        old_key = row["ObjectKey"]
+        site_id = site_ids.get(str(row["ObjectId"]).strip())
+        if not site_id:
+            notes.append(f"Collection key migration: {old_key} has no matching collection in ConfigMgr; left unchanged.")
+            continue
+        new_key = f"Collection:{site_id}"
+        try:
+            target = hk.query("SELECT ObjectKey, LifecycleStage FROM hk.ManagedObject WHERE ObjectKey = ?", [new_key])
+            if target:
+                order = {"Discovered": 0, "UnderReview": 1, "Archived": 2, "Deleted": 3}
+                if order.get(row["LifecycleStage"], -1) > order.get(target[0]["LifecycleStage"], 99):
+                    hk.execute("UPDATE hk.ManagedObject SET LifecycleStage = ?, StageChangedUtc = ? WHERE ObjectKey = ?",
+                               [row["LifecycleStage"], row["StageChangedUtc"], new_key])
+            else:
+                hk.execute(f"INSERT INTO hk.ManagedObject (ObjectKey, ObjectId, {MANAGED_OBJECT_COPY_COLUMNS}) "
+                           f"SELECT ?, ?, {MANAGED_OBJECT_COPY_COLUMNS} FROM hk.ManagedObject WHERE ObjectKey = ?",
+                           [new_key, site_id, old_key])
+            for table in OBJECT_KEY_CHILD_TABLES:
+                hk.execute(f"UPDATE {table} SET ObjectKey = ? WHERE ObjectKey = ?", [new_key, old_key])
+            hk.execute("DELETE FROM hk.ManagedObject WHERE ObjectKey = ?", [old_key])
+            hk.commit()
+            migrated += 1
+            notes.append(f"Collection key migration: {old_key} -> {new_key}"
+                         f"{' (merged into the existing record)' if target else ''}.")
+        except Exception as exc:
+            hk.rollback()
+            notes.append(f"Collection key migration failed for {old_key}: {type(exc).__name__}: {exc}")
+    log.info("Collection key migration: %d of %d legacy collection key(s) migrated.", migrated, len(legacy))
+    return notes
+
 
 def reconcile_status(deleted: int, mark_failures: int, note_count: int) -> str:
     if note_count == 0:
@@ -198,6 +264,9 @@ def reconcile(hk: HkDb, cm: CmReader, run_id: int, settings: Settings) -> tuple[
             notes.append(f"Reconcile: existence check for {object_type} returned no rows; skipped for safety.")
             continue
         for row in rows:
+            if is_legacy_collection(object_type, row["ObjectId"]):
+                notes.append(f"Reconcile: {row['ObjectKey']} still uses the internal collection number; skipped.")
+                continue
             if not should_reconcile_as_deleted("Archived", row["ObjectId"].upper() in existing):
                 continue
             try:
@@ -245,6 +314,7 @@ def run_discover(settings: Settings) -> int:
                 return 1
 
             enricher = Enricher(cm.query)
+            notes.extend(migrate_legacy_collection_keys(hk, cm))
             for rule in rules:
                 out, objects = collect_rule(cm, rule, settings, enricher)
                 write_rule(hk, run_id, out, objects, settings.actor)

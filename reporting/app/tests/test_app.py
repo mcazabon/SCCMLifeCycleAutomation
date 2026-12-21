@@ -274,8 +274,8 @@ def test_objects_page_column_filters_and_sort(client):
     assert "Fabrikam Agent 2019<" not in table and "Contoso Viewer" not in table
     assert 'aria-sort="ascending"' in table and 'name="f_size" value="&gt;1GB"' in table
     assert "f_size=%3E1GB" in table.split("<thead>")[1].split("</tr>")[0]  # sort links keep the filter
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    html = client.get(f"/objects?f_changed={today}&f_name=windows&type=TaskSequence").get_data(as_text=True)
+    since = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%d")
+    html = client.get(f"/objects?f_changed=%3E%3D{since}&f_name=windows&type=TaskSequence").get_data(as_text=True)
     table = _table(html, "Objects")
     assert "Windows 11 Bare Metal" in table and "BIOS Password Utility" not in table
     html = client.get("/objects?f_size=huge").get_data(as_text=True)

@@ -36,21 +36,26 @@ Archiving from the site passes `@MetadataJson = NULL`, so the proc stores a snap
 row. For a fuller ConfigMgr metadata snapshot, run
 `python -m collector archive "<ObjectKey>" --actor "<you>"` from `reporting\`.
 
-### RETIRED_ prefix
+### RETIRED_ prefix and Retired folder
 
 When `python -m collector archive` succeeds, it renames the object in ConfigMgr by adding the
-`RETIRED_` prefix (for example, `Legacy Viewer` becomes `RETIRED_Legacy Viewer`) and stores the new
-name in `hk.ManagedObject`, so Archive exports match ConfigMgr. The rename runs
+`RETIRED_` prefix (for example, `Legacy Viewer` becomes `RETIRED_Legacy Viewer`), moves it into a
+**Retired** console folder under the object's node (for example `CAS:\Package\Retired`,
+`CAS:\DeviceCollection\Retired` or `CAS:\UserCollection\Retired`; the folder is created if missing)
+and stores the new name in `hk.ManagedObject`, so Archive exports match ConfigMgr. Both steps run
 `PowerShell Scripts\Rename-CMArchivedObject.ps1` through `powershell.exe`, so the account needs the
-ConfigMgr console and rights to modify the object. Pass `--no-rename` to skip it.
+ConfigMgr console and rights to modify and move the object. Pass `--no-rename` to skip both.
+Software update groups and update packages are renamed but not moved (`NotSupported`).
 
-The site has no ConfigMgr access, so objects archived on the website are renamed by
-`python -m collector retire` (or `Invoke-CMHousekeepingLifecycle.ps1 -Stage Retire`). It renames
-every Archived object whose name does not yet start with `RETIRED_`; `--object "<ObjectKey>"` limits it
-to one object and retries a failed rename. Names that already have the prefix (any case) are left
-unchanged. Deployments have no editable name and are skipped. A rename failure, such as a name
-longer than the ConfigMgr limit or one that is already in use, does not undo the archive. It is
-recorded as a **PartiallySucceeded** or **Failed** run under *Retire rename (RETIRED_ prefix)* or the archive run.
+The site has no ConfigMgr access, so objects archived on the website are renamed and moved by
+`python -m collector retire` (or `Invoke-CMHousekeepingLifecycle.ps1 -Stage Retire`). It re-checks
+every Archived object; `--object "<ObjectKey>"` limits it to one object and retries a failed rename or
+move. Names that already have the prefix (any case) are not renamed again, and objects already in the
+Retired folder are not moved again, so objects renamed before the folder move existed are moved on
+the next run. Deployments have no editable name and are skipped. A rename or move failure, such as
+a name longer than the ConfigMgr limit or one that is already in use, does not undo the archive. It is
+recorded as a **PartiallySucceeded** or **Failed** run under *Retire rename (RETIRED_ prefix) and
+Retired folder move* or the archive run.
 
 ## Pages
 
@@ -121,7 +126,7 @@ together with the recent transitions into that stage:
 |---|---|
 | Discovered | `python -m collector discover` (discovery scan) |
 | Under review | `python -m collector archive --review-first` |
-| Archived | `python -m collector archive` (every attempt, including refused or failed ones) and `python -m collector retire` (*Retire rename (RETIRED_ prefix)*) |
+| Archived | `python -m collector archive` (every attempt, including refused or failed ones) and `python -m collector retire` (*Retire rename (RETIRED_ prefix) and Retired folder move*) |
 | Deleted | Deletion reconciliation inside `python -m collector discover` |
 | Excluded | None; exclusions and restores are manual site actions, shown as transitions |
 

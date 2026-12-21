@@ -2,8 +2,9 @@
 
 Captures a JSON metadata snapshot of the object from the ConfigMgr database
 (read-only) and calls hk.usp_TransitionStage to move it to Archived. After a
-successful archive the object is renamed in ConfigMgr with the RETIRED_ prefix
-(see retire.py; skip with --no-rename). Content files are never moved, copied or deleted.
+successful archive the object is renamed in ConfigMgr with the RETIRED_ prefix and
+moved into the Retired console folder (see retire.py; skip with --no-rename).
+Content files are never moved, copied or deleted.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from .config import Settings
 from .db import CmReader, HkDb, dumps, jsonable_row, utc_now
 from .lifecycle import InvalidTransitionError, validate_transition
 from .mapping import parse_object_key, protection_note
-from .retire import RETIRED_PREFIX, SKIPPED_STATUSES, Runner, describe, retire_object
+from .retire import RETIRED_PREFIX, Runner, describe, retire_object
 
 log = logging.getLogger("collector.archive")
 
@@ -45,6 +46,55 @@ def build_snapshot(cm: CmReader, settings: Settings, managed: dict[str, Any]) ->
         "configMgr": sections,
         "errors": errors,
     }
+
+
+CANDIDATES_SQL = ("SELECT ObjectKey, ObjectType, ObjectName, IsProtected FROM hk.ManagedObject "
+                  "WHERE LifecycleStage = N'UnderReview' ORDER BY ObjectType, ObjectKey")
+
+
+def archive_candidates(settings: Settings) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """UnderReview objects split into (to archive, Protected and skipped)."""
+    hk = HkDb(settings.hk_conn)
+    try:
+        rows = hk.query(CANDIDATES_SQL)
+        hk.commit()
+    finally:
+        hk.close()
+    return [r for r in rows if not r.get("IsProtected")], [r for r in rows if r.get("IsProtected")]
+
+
+def run_archive_all(settings: Settings, actor: str, notes: str | None = None, allow_missing: bool = False,
+                    rename: bool = True, dry_run: bool = False, runner: Runner | None = None) -> int:
+    """Archive every UnderReview object that is not Protected, one at a time.
+
+    Discovered objects are never included: an object must be approved (moved to UnderReview) first.
+    Each object is archived through run_archive, so it gets the same checks and its own stage-run record.
+    """
+    candidates, protected = archive_candidates(settings)
+    for row in protected:
+        log.warning("Skipping %s (%s): Protected (SkipAutomationRemoval).", row["ObjectKey"], row.get("ObjectName"))
+    if not candidates:
+        log.info("No UnderReview objects to archive (%d Protected skipped).", len(protected))
+        return 0
+    if dry_run:
+        for row in candidates:
+            log.info("Would archive %s (%s)", row["ObjectKey"], row.get("ObjectName"))
+        log.info("%d object(s) would be archived; %d Protected skipped.", len(candidates), len(protected))
+        return 0
+    failed = []
+    for row in candidates:
+        key = row["ObjectKey"]
+        try:
+            if run_archive(settings, key, actor, notes, allow_missing=allow_missing, rename=rename, runner=runner):
+                failed.append(key)
+        except Exception as exc:  # one broken object must not stop the rest; it is recorded as a failed run
+            log.error("Archive of %s failed: %s: %s", key, type(exc).__name__, exc)
+            failed.append(key)
+    log.info("Archive of all candidates finished: %d archived, %d failed, %d Protected skipped.",
+             len(candidates) - len(failed), len(failed), len(protected))
+    if failed:
+        log.error("Failed: %s", ", ".join(failed))
+    return 1 if failed else 0
 
 
 ARCHIVE_PROCESS = "Metadata archive (collector archive)"
@@ -142,7 +192,7 @@ def run_archive(settings: Settings, object_key: str, actor: str, notes: str | No
             issues.append(f"{object_key} not renamed to {RETIRED_PREFIX}*: it was not found in ConfigMgr.")
         else:
             result = retire_object(hk, managed, runner)
-            (done if result.retired or result.status in SKIPPED_STATUSES else issues).append(describe(object_key, result))
+            (done if result.ok else issues).append(describe(object_key, result))
         outcome["status"] = "PartiallySucceeded" if issues else "Succeeded"
         outcome["notes"] = "\n".join(done + issues)
         return 0

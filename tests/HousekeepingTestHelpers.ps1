@@ -93,7 +93,7 @@ $script:HKGuardNames = @(
     'Get-CMCollection', 'Get-CMBootImage', 'Get-CMOperatingSystemImage', 'Get-CMOperatingSystemInstaller', 'Get-CMSoftwareUpdateGroup',
     'Get-CMSoftwareUpdateDeploymentPackage', 'Set-CMDriverPackage', 'Set-CMCollection', 'Set-CMConfigurationItem', 'Set-CMBootImage',
     'Set-CMOperatingSystemImage', 'Set-CMOperatingSystemInstaller', 'Set-CMSoftwareUpdateGroup', 'Set-CMSoftwareUpdateDeploymentPackage',
-    'Start-CMContentDistribution', 'Invoke-CMContentRedistribution'
+    'Start-CMContentDistribution', 'Invoke-CMContentRedistribution', 'Move-CMObject'
 )
 
 $script:HKForbiddenTypePattern = '^(System\.)?(IO\.(File|Directory|FileInfo|DirectoryInfo|FileSystemInfo)|Diagnostics\.Process|Management\.ManagementObject|Microsoft\.VisualBasic\.FileIO.*|Activator)$'

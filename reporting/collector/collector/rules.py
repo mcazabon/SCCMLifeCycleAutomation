@@ -44,7 +44,7 @@ WHERE IsDeployed = 0 AND IsExpired = 0 AND NumberOfDependentTS = 0"""),
     "Collections with 0 members": RuleSpec(
         "Collection", "ObjectId", "ObjectName",
         wrapper_sql="""
-SELECT CollectionID AS ObjectId, CollectionName AS ObjectName, CollectionComment, LastChangeTime,
+SELECT SiteID AS ObjectId, CollectionName AS ObjectName, CollectionComment, LastChangeTime,
        LastRefreshRequest, LastRefreshTime, LastIncrementalRefreshTime, LastMemberChangeTime,
        LimitToCollectionName, CollectionVariablesCount, RefreshType, IncludeExcludeCollectionsCount, ObjectPath
 FROM dbo.v_Collections

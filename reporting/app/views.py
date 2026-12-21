@@ -636,6 +636,7 @@ def _deletion_plan(rows, today: date):
             undated += 1
             continue
         archive_date = (archived.astimezone(timezone.utc) if archived.tzinfo else archived).date()
+        # Must match RETENTION_DAYS in reporting/collector/collector/delete.py, which deletes due objects.
         due = archive_date + timedelta(days=DELETION_PLAN_DAYS)
         if due <= horizon:
             planned.append(dict(row, DueDate=due, DueStatus="Overdue" if due < today else

@@ -47,7 +47,8 @@ SELECT AdvertisementID, SourceSite FROM v_Advertisement"""
 # ---------------------------------------------------------------------------
 # v_Package covers every package type, including task sequences (Description).
 PACKAGE_COMMENT_SQL = "SELECT PackageID AS ObjectId, Description AS Comment FROM v_Package"
-COLLECTION_COMMENT_SQL = "SELECT CollectionID AS ObjectId, CollectionComment AS Comment FROM v_Collections"
+# v_Collections.CollectionID is the internal integer key; the collection ID (e.g. CAS00046) is SiteID.
+COLLECTION_COMMENT_SQL = "SELECT SiteID AS ObjectId, CollectionComment AS Comment FROM v_Collections"
 # Application "Administrator comments" are the localized CI description (any locale).
 APPLICATION_COMMENT_SQL = """
 SELECT ci.ModelName AS ObjectId, p.Description AS Comment
@@ -140,7 +141,7 @@ EXISTENCE_SQL: dict[str, str] = {
     "ConfigurationItem": _CI_EXISTS,
     "ConfigurationBaseline": _CI_EXISTS,
     "SoftwareUpdateGroup": "SELECT CAST(CI_ID AS nvarchar(20)) AS ObjectId FROM v_AuthListInfo WHERE IsTombstoned = 0",
-    "Collection": "SELECT CollectionID AS ObjectId FROM v_Collections",
+    "Collection": "SELECT SiteID AS ObjectId FROM v_Collections",
     "Deployment": ("SELECT CAST(AssignmentID AS nvarchar(20)) AS ObjectId FROM v_CIAssignment "
                    "UNION SELECT AdvertisementID FROM v_Advertisement"),
     **{t: ("SELECT PackageID AS ObjectId FROM v_Package "
@@ -205,15 +206,17 @@ ARCHIVE_SECTIONS: dict[str, list[tuple[str, str]]] = {
          "JOIN v_BootImagePackage b ON b.PackageID = ts.BootImageID WHERE ts.PackageID = ?"),
         ("deploymentTargets",
          "SELECT a.AdvertisementID, a.AdvertisementName, a.CollectionID, c.CollectionName "
-         "FROM v_Advertisement a LEFT JOIN v_Collections c ON c.CollectionID = a.CollectionID "
+         "FROM v_Advertisement a LEFT JOIN v_Collections c ON c.SiteID = a.CollectionID "
          "WHERE a.PackageID = ?"),
     ],
+    # In v_Collections, CollectionID is an internal integer; SiteID is the collection ID (e.g. CAS00046)
+    # that every other view, and the ConfigMgr cmdlets, use as CollectionID.
     "Collection": [
-        ("object", "SELECT * FROM v_Collections WHERE CollectionID = ?"),
+        ("object", "SELECT * FROM v_Collections WHERE SiteID = ?"),
         ("queryRules", "SELECT * FROM v_CollectionRuleQuery WHERE CollectionID = ?"),
         ("directRules", "SELECT * FROM v_CollectionRuleDirect WHERE CollectionID = ?"),
         ("members", "SELECT ResourceID FROM v_FullCollectionMembership WHERE CollectionID = ?"),
-        ("limitedCollections", "SELECT CollectionID, CollectionName FROM v_Collections WHERE LimitToCollectionID = ?"),
+        ("limitedCollections", "SELECT SiteID AS CollectionID, CollectionName FROM v_Collections WHERE LimitToCollectionID = ?"),
         ("collectionDependencies",
          "SELECT d.SourceCollectionID, d.DependentCollectionID, d.RelationshipType "
          "FROM vSMS_CollectionDependencies d CROSS JOIN (SELECT CAST(? AS nvarchar(8)) AS CollectionID) target "

@@ -528,12 +528,22 @@ Describe 'Mocked | Rename-CMArchivedObject.ps1' {
         foreach ($s in $cmSets) {
             $mocks[$s] = [scriptblock]::Create("param(`$InputObject, `$NewName) Add-HKCall '$s' @{ InputObject = `$InputObject; NewName = `$NewName }; if (`$global:HKFake.SetThrows) { throw 'mock: name already in use' }")
         }
+        $mocks['Test-Path'] = { param($Path) Add-HKCall 'Test-Path' @{ Path = $Path }; [bool]$global:HKFake.FolderExists }
+        $mocks['Get-ChildItem'] = { param($Path) Add-HKCall 'Get-ChildItem' @{ Path = $Path }; $global:HKFake.FolderItems }
+        $mocks['New-Item'] = { param($Path, $Name) Add-HKCall 'New-Item' @{ Path = $Path; Name = $Name } }
+        $mocks['Move-CMObject'] = {
+            param($FolderPath, $InputObject)
+            Add-HKCall 'Move-CMObject' @{ FolderPath = $FolderPath; InputObject = $InputObject }
+            if ($global:HKFake.MoveThrows) { throw 'mock: folder move denied' }
+        }
         $mocks
     }
     $invoke = {
-        param([string]$Type, [string]$Id, [object[]]$Found = @(), [switch]$GetThrows, [switch]$SetThrows, [switch]$WhatIf)
+        param([string]$Type, [string]$Id, [object[]]$Found = @(), [switch]$GetThrows, [switch]$SetThrows, [switch]$WhatIf,
+              [switch]$FolderExists, [object[]]$FolderItems = @(), [switch]$MoveThrows)
         Reset-HKMockState
-        $global:HKFake = @{ Type = $Type; Id = $Id; Found = $Found; GetThrows = [bool]$GetThrows; SetThrows = [bool]$SetThrows; WhatIf = [bool]$WhatIf }
+        $global:HKFake = @{ Type = $Type; Id = $Id; Found = $Found; GetThrows = [bool]$GetThrows; SetThrows = [bool]$SetThrows; WhatIf = [bool]$WhatIf
+                            FolderExists = [bool]$FolderExists; FolderItems = $FolderItems; MoveThrows = [bool]$MoveThrows }
         $r = Invoke-HKMockedScript -ScriptPath $scriptPath -Mocks (& $newMocks) -Replacements $replacements -CaptureVariables 'Result', 'Json'
         Assert-HKNoGuardHits
         $r
@@ -602,6 +612,125 @@ Describe 'Mocked | Rename-CMArchivedObject.ps1' {
     It 'honours WhatIf' {
         $r = & $invoke -Type Package -Id TST00001 -Found ([pscustomobject]@{ Name = 'Pkg' }) -WhatIf
         Assert-HK ((& $setCalls).Count -eq 0 -and $r.Result.Status -eq 'WhatIf') "WhatIf: $($r.Result.Status)"
+        Assert-HK ($r.Result.FolderStatus -eq 'WhatIf' -and (Get-HKCalls 'Move-CMObject').Count -eq 0 -and (Get-HKCalls 'New-Item').Count -eq 0) "Folder: $($r.Json)"
+    }
+
+    It 'creates the Retired folder under the object node and moves the renamed object into it' {
+        $pkg = [pscustomobject]@{ PackageID = 'TST00001'; Name = 'Legacy Viewer' }
+        $r = & $invoke -Type Package -Id TST00001 -Found $pkg
+        $new = @(Get-HKCalls 'New-Item')
+        Assert-HK ($new.Count -eq 1 -and $new[0].Arguments.Path -eq 'TST:\Package' -and $new[0].Arguments.Name -eq 'Retired') "New-Item: $($new | ForEach-Object { $_.Arguments.Path })"
+        $move = @(Get-HKCalls 'Move-CMObject')
+        Assert-HK ($move.Count -eq 1 -and $move[0].Arguments.FolderPath -eq 'TST:\Package\Retired' -and $move[0].Arguments.InputObject -eq $pkg) 'Wrong move target.'
+        $parsed = $r.Json | ConvertFrom-Json
+        Assert-HK ($parsed.Status -eq 'Renamed' -and $parsed.FolderStatus -eq 'Moved' -and $parsed.FolderPath -eq 'TST:\Package\Retired') "JSON: $($r.Json)"
+    }
+
+    It 'uses the device collection node and does not move an object already in the Retired folder' {
+        $col = [pscustomobject]@{ CollectionID = 'TST00101'; Name = 'RETIRED_Old Pilots'; CollectionType = 2 }
+        $r = & $invoke -Type Collection -Id TST00101 -Found $col -FolderExists -FolderItems @([pscustomobject]@{ CollectionID = 'TST00101' })
+        Assert-HK ((Get-HKCalls 'Get-ChildItem')[0].Arguments.Path -eq 'TST:\DeviceCollection\Retired') "Listed: $((Get-HKCalls 'Get-ChildItem')[0].Arguments.Path)"
+        Assert-HK ((Get-HKCalls 'Move-CMObject').Count -eq 0 -and (Get-HKCalls 'New-Item').Count -eq 0) 'Object already in the folder was moved again.'
+        Assert-HK ($r.Result.Status -eq 'AlreadyRetired' -and $r.Result.FolderStatus -eq 'AlreadyInFolder') "Result: $($r.Json)"
+    }
+
+    It 'moves an already-prefixed object into an existing folder, and reports a failed move without undoing the rename' {
+        $col = [pscustomobject]@{ CollectionID = 'TST00102'; Name = 'RETIRED_Users'; CollectionType = 1 }
+        $r = & $invoke -Type Collection -Id TST00102 -Found $col -FolderExists -FolderItems @([pscustomobject]@{ CollectionID = 'TST00999' })
+        Assert-HK ((Get-HKCalls 'New-Item').Count -eq 0 -and (Get-HKCalls 'Move-CMObject')[0].Arguments.FolderPath -eq 'TST:\UserCollection\Retired') 'Wrong user collection move.'
+        Assert-HK ($r.Result.FolderStatus -eq 'Moved') "Result: $($r.Json)"
+        $r = & $invoke -Type Package -Id TST00001 -Found ([pscustomobject]@{ PackageID = 'TST00001'; Name = 'Pkg' }) -MoveThrows
+        Assert-HK ($r.Result.Status -eq 'Renamed' -and $r.Result.FolderStatus -eq 'Failed' -and $r.Result.FolderMessage -like '*folder move denied*') "Move error: $($r.Json)"
+    }
+
+    It 'does not try to move objects after a failed rename or for types without a console folder' {
+        [void](& $invoke -Type Package -Id TST00001 -Found ([pscustomobject]@{ Name = 'Pkg' }) -SetThrows)
+        Assert-HK ((Get-HKCalls 'Move-CMObject').Count -eq 0) 'Moved after a failed rename.'
+        $r = & $invoke -Type SoftwareUpdateGroup -Id 1234 -Found ([pscustomobject]@{ LocalizedDisplayName = 'SUG' })
+        Assert-HK ($r.Result.Status -eq 'Renamed' -and $r.Result.FolderStatus -eq 'NotSupported' -and (Get-HKCalls 'Move-CMObject').Count -eq 0) "SUG: $($r.Json)"
+    }
+}
+
+#endregion
+
+#region Remove-CMArchivedObject.ps1 ------------------------------------------
+
+Describe 'Mocked | Remove-CMArchivedObject.ps1' {
+    $scriptPath = Get-HKScriptPath 'Remove-CMArchivedObject.ps1'
+    $cmGets = 'Get-CMApplication', 'Get-CMPackage', 'Get-CMDriverPackage', 'Get-CMTaskSequence', 'Get-CMBootImage', 'Get-CMOperatingSystemImage',
+        'Get-CMOperatingSystemInstaller', 'Get-CMSoftwareUpdateDeploymentPackage', 'Get-CMCollection', 'Get-CMSoftwareUpdateGroup',
+        'Get-CMConfigurationItem', 'Get-CMBaseline'
+    $cmRemoves = $cmGets -replace '^Get-', 'Remove-'
+    $replacements = @{
+        '[string]$ObjectType'   = '[string]$ObjectType = $global:HKFake.Type'
+        '[string]$ObjectId'     = '[string]$ObjectId = $global:HKFake.Id'
+        '$Result = [ordered]@{' = '$WhatIfPreference = $global:HKFake.WhatIf; $Result = [ordered]@{'
+    }
+    $newMocks = {
+        $mocks = New-HKSiteMocks
+        foreach ($g in $cmGets) {
+            $mocks[$g] = [scriptblock]::Create("Add-HKCall '$g' @{ Args = (`$args -join ' ') }; if (`$global:HKFake.GetThrows) { throw 'mock: provider error' }; `$global:HKFake.Found")
+        }
+        foreach ($r in $cmRemoves) {
+            $mocks[$r] = [scriptblock]::Create("param([Parameter(ValueFromPipeline)]`$InputObject, [switch]`$Force) process { Add-HKCall '$r' @{ InputObject = `$InputObject; Force = [bool]`$Force }; if (`$global:HKFake.RemoveThrows) { throw 'mock: object has deployments' } }")
+        }
+        $mocks
+    }
+    $invoke = {
+        param([string]$Type, [string]$Id, [object[]]$Found = @(), [switch]$GetThrows, [switch]$RemoveThrows, [switch]$WhatIf)
+        Reset-HKMockState
+        $global:HKFake = @{ Type = $Type; Id = $Id; Found = $Found; GetThrows = [bool]$GetThrows; RemoveThrows = [bool]$RemoveThrows; WhatIf = [bool]$WhatIf }
+        $r = Invoke-HKMockedScript -ScriptPath $scriptPath -Mocks (& $newMocks) -Replacements $replacements -CaptureVariables 'Result', 'Json'
+        Assert-HKNoGuardHits
+        $r
+    }
+    $removeCalls = { @($global:HKCalls | Where-Object { $_.Command -like 'Remove-CM*' }) }
+
+    It 'safety: harness refuses to run the script if a Remove cmdlet is not mocked' {
+        $m = & $newMocks; $m.Remove('Remove-CMPackage'); $m['Write-Host'] = {}
+        $threw = $null
+        try { [void](ConvertTo-HKMockedScriptText -ScriptPath $scriptPath -Replacements $replacements -MockedCommands @($m.Keys)) } catch { $threw = $_.Exception.Message }
+        Assert-HK ($threw -like 'HK-UNSAFE*Remove-CMPackage*') "Expected HK-UNSAFE refusal; got '$threw'"
+    }
+
+    It 'deletes a package found by ID on the site drive and reports it as JSON' {
+        $pkg = [pscustomobject]@{ PackageID = 'TST00001'; Name = 'RETIRED_Legacy Viewer'; Description = 'Old viewer' }
+        $r = & $invoke -Type Package -Id TST00001 -Found $pkg
+        Assert-HK ((Get-HKCalls 'Set-Location')[0].Arguments.Path -eq 'TST:') 'Did not switch to the site drive.'
+        $removed = @(& $removeCalls)
+        Assert-HK ($removed.Count -eq 1 -and $removed[0].Command -eq 'Remove-CMPackage' -and $removed[0].Arguments.InputObject -eq $pkg -and $removed[0].Arguments.Force) "Remove calls: $($removed.Command -join ', ')"
+        $parsed = $r.Json | ConvertFrom-Json
+        Assert-HK ($parsed.Status -eq 'Deleted' -and $parsed.Name -eq 'RETIRED_Legacy Viewer') "JSON: $($r.Json)"
+    }
+
+    It 'does not delete objects whose comment or description contains SkipAutomationRemoval (any case)' {
+        $cases = @(
+            @{ Type = 'Collection'; Found = [pscustomobject]@{ Name = 'RETIRED_Pilots'; Comment = 'keep: skipautomationremoval' } }
+            @{ Type = 'TaskSequence'; Found = [pscustomobject]@{ Name = 'RETIRED_Win10'; Description = 'SkipAutomationRemoval - DR build' } }
+            @{ Type = 'Application'; Found = [pscustomobject]@{ LocalizedDisplayName = 'RETIRED_App'; LocalizedDescription = 'SkipAutomationRemoval' } }
+        )
+        foreach ($case in $cases) {
+            $r = & $invoke -Type $case.Type -Id TST00009 -Found $case.Found
+            Assert-HK ($r.Result.Status -eq 'Protected' -and (& $removeCalls).Count -eq 0) "$($case.Type): $($r.Json)"
+        }
+    }
+
+    It 'reports not found, ambiguous, lookup and delete errors' {
+        $r = & $invoke -Type TaskSequence -Id TST00042
+        Assert-HK ($r.Result.Status -eq 'NotFound' -and (& $removeCalls).Count -eq 0) "Not found: $($r.Result.Status)"
+        $r = & $invoke -Type DriverPackage -Id TST00002 -Found @([pscustomobject]@{ Name = 'A' }, [pscustomobject]@{ Name = 'B' })
+        Assert-HK ($r.Result.Status -eq 'Ambiguous' -and (& $removeCalls).Count -eq 0) "Ambiguous: $($r.Result.Status)"
+        $r = & $invoke -Type Package -Id TST00001 -GetThrows
+        Assert-HK ($r.Result.Status -eq 'Failed' -and $r.Result.Message -like '*provider error*') "Get error: $($r.Json)"
+        $r = & $invoke -Type Application -Id 'ScopeId_HK/Application_1' -Found ([pscustomobject]@{ LocalizedDisplayName = 'App' }) -RemoveThrows
+        Assert-HK ($r.Result.Status -eq 'Failed' -and $r.Result.Message -like '*has deployments*') "Remove error: $($r.Json)"
+    }
+
+    It 'skips deployments without loading the ConfigMgr module, and honours WhatIf' {
+        $r = & $invoke -Type Deployment -Id 16777301
+        Assert-HK ($r.Result.Status -eq 'NotSupported' -and (Get-HKCalls 'Import-Module').Count -eq 0) "Deployment: $($r.Json)"
+        $r = & $invoke -Type Package -Id TST00001 -Found ([pscustomobject]@{ Name = 'Pkg' }) -WhatIf
+        Assert-HK ((& $removeCalls).Count -eq 0 -and $r.Result.Status -eq 'WhatIf') "WhatIf: $($r.Result.Status)"
     }
 }
 
