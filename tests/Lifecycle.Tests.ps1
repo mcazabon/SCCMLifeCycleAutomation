@@ -161,7 +161,7 @@ echo CM=%CM_DB_CONN%
 echo ENV=%HK_ENVIRONMENT%
 exit /b 0
 '@
-        $resourceVars = 'HK_ENVIRONMENT', 'CM_SQL_SERVER', 'CM_SQL_DATABASE', 'HK_SITE_CODE', 'HK_SITE_SERVER'
+        $resourceVars = 'HK_ENVIRONMENT', 'CM_SQL_SERVER', 'CM_SQL_DATABASE', 'HK_SITE_CODE', 'HK_SITE_SERVER', 'EPP_DB_CONN'
 
         It 'reads the environment site and reporting nodes, defaulting the reporting database to the site SQL server' {
             . (Join-Path $libraryDir 'Resources.ps1')

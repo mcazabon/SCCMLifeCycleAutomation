@@ -11,6 +11,9 @@
         ConfigMgrHousekeeping) for the reporting database
     When no <reportingsql> node is tagged for the environment, the reporting database
     defaults to ConfigMgrHousekeeping on the site's SQL server.
+    The optional <spdwsql> node (sqlserver, sqldbname) is the EPP staging database that holds
+    dbo.spdw_vwSFSoftwarePackages. A node tagged for the environment wins; otherwise the
+    first <spdwsql> node is used.
 #>
 
 $script:HKDefaultResourcePath = Join-Path (Split-Path -Parent $PSCommandPath) 'Resources.xml'
@@ -54,6 +57,19 @@ function Get-HKResource {
         }
     }
 
+    $epp = @($nodes | Where-Object { $_.LocalName -eq 'spdwsql' }) | Select-Object -First 1
+    if (-not $epp) {
+        $epp = @($xml.DocumentElement.ChildNodes | Where-Object {
+                $_.NodeType -eq 'Element' -and $_.LocalName -eq 'spdwsql'
+            }) | Select-Object -First 1
+    }
+    $eppServer = $null
+    $eppDatabase = $null
+    if ($epp -and $epp.GetAttribute('sqlserver') -and $epp.GetAttribute('sqldbname')) {
+        $eppServer = $epp.GetAttribute('sqlserver')
+        $eppDatabase = $epp.GetAttribute('sqldbname')
+    }
+
     [pscustomobject]@{
         Environment        = $Environment
         SiteCode           = $site.GetAttribute('site').ToUpperInvariant()
@@ -62,6 +78,8 @@ function Get-HKResource {
         CMDatabase         = $site.GetAttribute('sccmsqldbname')
         ReportingSqlServer = $reportingServer
         ReportingDatabase  = $reportingDatabase
+        EppSqlServer       = $eppServer
+        EppDatabase        = $eppDatabase
     }
 }
 
@@ -78,8 +96,9 @@ function New-HKOdbcConnectionString {
 
 function Set-HKConnectionEnvironment {
     <#
-        Sets HK_DB_CONN, CM_DB_CONN, CM_SQL_SERVER and CM_SQL_DATABASE for this process
-        from a Get-HKResource result. Values that are already set are kept.
+        Sets HK_DB_CONN, CM_DB_CONN, CM_SQL_SERVER and CM_SQL_DATABASE (plus EPP_DB_CONN when
+        an EPP database is configured) for this process from a Get-HKResource result.
+        Values that are already set are kept.
         Returns the names of the variables it set.
     #>
     param([Parameter(Mandatory)]$Resource)
@@ -90,6 +109,9 @@ function Set-HKConnectionEnvironment {
         CM_SQL_DATABASE = $Resource.CMDatabase
         HK_SITE_CODE    = $Resource.SiteCode
         HK_SITE_SERVER  = $Resource.SiteServer
+    }
+    if ($Resource.EppSqlServer -and $Resource.EppDatabase) {
+        $values['EPP_DB_CONN'] = New-HKOdbcConnectionString -Server $Resource.EppSqlServer -Database $Resource.EppDatabase -ReadOnly
     }
     foreach ($name in $values.Keys) {
         if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {

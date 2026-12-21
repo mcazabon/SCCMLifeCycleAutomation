@@ -1,6 +1,6 @@
 import pytest
 
-from collector.cmqueries import PROTECTION_SQL, Enricher
+from collector.cmqueries import FOLDER_SQL, PROTECTION_SQL, Enricher
 from collector.discover import refresh_protection
 from collector.mapping import MappedObject, protection_note
 from collector.sqlguard import assert_read_only
@@ -83,3 +83,39 @@ def test_refresh_protection_updates_tracked_objects_not_found_this_run():
     checked, protected, notes = refresh_protection(hk, Enricher(fake_query), skip_keys={"Collection:CAS00100"})
     assert (checked, protected, notes) == (2, 1, [])
     assert [(p[0], p[2]) for p in hk.updates] == [(True, "TaskSequence:CAS00200"), (False, "Package:CAS00201")]
+
+
+def folder_query(sql):
+    if sql == FOLDER_SQL:
+        return [{"ObjectId": "CAS00200", "ObjectPath": "/SCANTEST/Production"},
+                {"ObjectId": "ScopeId_1/Application_1", "ObjectPath": "/Retired"}]
+    return fake_query(sql)
+
+
+@pytest.mark.parametrize("object_type,object_id,expected", [
+    ("TaskSequence", "cas00200", "/SCANTEST/Production"),
+    ("Application", "ScopeId_1/Application_1", "/Retired"),
+    ("Collection", "CAS00100", "/"),
+    ("Deployment", "16777220", None),
+    ("SoftwareUpdateGroup", "1234", None),
+])
+def test_enricher_folder_path(object_type, object_id, expected):
+    assert Enricher(folder_query).folder_path(object_type, object_id) == expected
+
+
+def test_failed_folder_lookup_is_unknown_not_root():
+    enricher = Enricher(fake_query)
+    assert enricher.folder_path("Package", "CAS00201") is None
+    assert "folder" in enricher.errors
+
+
+def test_refresh_protection_also_updates_changed_folder():
+    hk = SweepHk([
+        {"ObjectKey": "TaskSequence:CAS00200", "ObjectType": "TaskSequence", "ObjectId": "CAS00200",
+         "IsProtected": True, "FolderPath": "/"},
+        {"ObjectKey": "Package:CAS00201", "ObjectType": "Package", "ObjectId": "CAS00201",
+         "IsProtected": False, "FolderPath": "/"},
+    ])
+    refresh_protection(hk, Enricher(folder_query), skip_keys=set())
+    assert ["/SCANTEST/Production", "TaskSequence:CAS00200"] in hk.updates
+    assert not any(p[0] == "/" for p in hk.updates)

@@ -12,6 +12,7 @@ from typing import Any
 from .cmqueries import EXISTENCE_SQL, Enricher
 from .config import Settings
 from .db import CmReader, HkDb, dumps, utc_now
+from .epp import EppSource
 from .lifecycle import should_reconcile_as_deleted
 from .mapping import MappedObject, map_rows
 from .rules import get_spec
@@ -30,7 +31,7 @@ LEGACY_COLLECTION_SQL = ("SELECT ObjectKey, ObjectId, LifecycleStage, StageChang
 COLLECTION_SITE_IDS_SQL = "SELECT CollectionID, SiteID FROM v_Collections"
 MANAGED_OBJECT_COPY_COLUMNS = ("ObjectType, ObjectName, SiteCode, ContentSource, SizeBytes, FirstDiscoveredUtc, "
                                "LastSeenUtc, LifecycleStage, StageChangedUtc, IsProtected, ProtectionNote, "
-                               "ProtectionCheckedUtc")
+                               "ProtectionCheckedUtc, FolderPath")
 OBJECT_KEY_CHILD_TABLES = ("hk.DiscoveryFinding", "hk.LifecycleEvent", "hk.ArchiveRecord")
 
 
@@ -38,7 +39,30 @@ def is_legacy_collection(object_type: str, object_id: Any) -> bool:
     return object_type == "Collection" and str(object_id).strip().isdigit()
 
 
-def migrate_legacy_collection_keys(hk: HkDb, cm: CmReader) -> list[str]:
+def ensure_collection_keys(settings: Settings, hk: HkDb, moved: dict[str, str] | None = None) -> list[str]:
+    """Run the legacy collection key migration before a stage acts on ConfigMgr. Never raises.
+
+    ConfigMgr is only contacted when legacy keys exist. ``moved`` receives old key -> new key.
+    """
+    try:
+        legacy = any(is_legacy_collection("Collection", r["ObjectId"]) for r in hk.query(LEGACY_COLLECTION_SQL))
+        hk.commit()
+        if not legacy:
+            return []
+        cm = CmReader(settings.cm_conn)
+    except Exception as exc:
+        hk.rollback()
+        return [f"Collection key migration skipped: {type(exc).__name__}: {exc}"]
+    try:
+        notes = migrate_legacy_collection_keys(hk, cm, moved)
+    finally:
+        cm.close()
+    for note in notes:
+        log.info(note)
+    return notes
+
+
+def migrate_legacy_collection_keys(hk: HkDb, cm: CmReader, moved: dict[str, str] | None = None) -> list[str]:
     """Re-key Collection:<internal int> objects to Collection:<SiteID>, keeping their history.
 
     Findings, lifecycle events and archive records move to the new key. If the new key is
@@ -81,6 +105,8 @@ def migrate_legacy_collection_keys(hk: HkDb, cm: CmReader) -> list[str]:
             hk.execute("DELETE FROM hk.ManagedObject WHERE ObjectKey = ?", [old_key])
             hk.commit()
             migrated += 1
+            if moved is not None:
+                moved[old_key] = new_key
             notes.append(f"Collection key migration: {old_key} -> {new_key}"
                          f"{' (merged into the existing record)' if target else ''}.")
         except Exception as exc:
@@ -132,8 +158,12 @@ def read_rule_sql(path: Path) -> str:
 
 
 def collect_rule(cm: CmReader, rule: dict[str, Any], settings: Settings,
-                 enricher: Enricher) -> tuple[RuleOutcome, list[MappedObject]]:
-    """Run one rule against ConfigMgr (read-only). Never raises."""
+                 enricher: Enricher, epp: EppSource | None = None) -> tuple[RuleOutcome, list[MappedObject]]:
+    """Run one rule against ConfigMgr (read-only). Never raises.
+
+    For EPP rules (``RuleSpec.epp_retired``) only objects whose EPP Status is Retired are kept;
+    the rule fails when EPP is not configured or cannot be read.
+    """
     out = RuleOutcome(rule["RuleId"], rule["RuleName"])
     t0 = time.perf_counter()
     objects: list[MappedObject] = []
@@ -156,6 +186,8 @@ def collect_rule(cm: CmReader, rule: dict[str, Any], settings: Settings,
         objects, skipped = map_rows(spec, rows, settings.site_code)
         if skipped:
             out.warnings.append(f"{skipped} row(s) without an identifier skipped")
+        if spec.epp_retired:
+            objects = filter_epp_retired(objects, (epp or EppSource(settings.epp_conn)).index())
         for o in objects:
             enricher.enrich(o)
             enricher.protect(o)
@@ -168,6 +200,17 @@ def collect_rule(cm: CmReader, rule: dict[str, Any], settings: Settings,
     return out, objects
 
 
+def filter_epp_retired(objects: list[MappedObject], index) -> list[MappedObject]:
+    """Keep the objects whose EPP Status is Retired, recording the EPP match in their details."""
+    kept = []
+    for o in objects:
+        match = index.match(o.object_name)
+        if match is not None and match.retired:
+            o.details.update(match.details())
+            kept.append(o)
+    return kept
+
+
 def write_rule(hk: HkDb, run_id: int, out: RuleOutcome, objects: list[MappedObject], actor: str) -> None:
     """Persist one rule's result in a single hk transaction."""
     try:
@@ -175,9 +218,10 @@ def write_rule(hk: HkDb, run_id: int, out: RuleOutcome, objects: list[MappedObje
             for o in objects:
                 res = hk.execute(
                     "EXEC hk.usp_UpsertDiscoveredObject @ObjectType=?, @ObjectId=?, @ObjectName=?, @SiteCode=?, "
-                    "@ContentSource=?, @SizeBytes=?, @Actor=?, @RuleName=?, @IsProtected=?, @ProtectionNote=?",
+                    "@ContentSource=?, @SizeBytes=?, @Actor=?, @RuleName=?, @IsProtected=?, @ProtectionNote=?, "
+                    "@FolderPath=?",
                     [o.object_type, o.object_id, o.object_name, o.site_code, o.content_source,
-                     o.size_bytes, actor, out.rule_name, o.is_protected, o.protection_note])
+                     o.size_bytes, actor, out.rule_name, o.is_protected, o.protection_note, o.folder_path])
                 if res and res[0].get("IsNew"):
                     out.new_objects += 1
                 hk.execute(
@@ -205,20 +249,23 @@ def _insert_rule_result(hk: HkDb, run_id: int, out: RuleOutcome) -> None:
 
 
 def refresh_protection(hk: HkDb, enricher: Enricher, skip_keys: set[str]) -> tuple[int, int, list[str]]:
-    """Re-read SkipAutomationRemoval for tracked objects that no rule returned this run.
+    """Re-read SkipAutomationRemoval and the console folder for tracked objects that no rule returned this run.
 
-    Keeps the Protected flag current for objects already under review/archived.
+    Keeps the Protected flag and folder current for objects already under review/archived.
     Returns (checked, protected, notes). Never raises.
     """
     notes: list[str] = []
     checked = protected = 0
     try:
-        rows = hk.query("SELECT ObjectKey, ObjectType, ObjectId, IsProtected, ProtectionNote FROM hk.ManagedObject "
-                        "WHERE LifecycleStage <> N'Deleted'")
+        rows = hk.query("SELECT ObjectKey, ObjectType, ObjectId, IsProtected, ProtectionNote, FolderPath "
+                        "FROM hk.ManagedObject WHERE LifecycleStage <> N'Deleted'")
         hk.commit()
         for row in rows:
             if row["ObjectKey"] in skip_keys:
                 continue
+            folder = enricher.folder_path(row["ObjectType"], row["ObjectId"])
+            if folder is not None and folder != row.get("FolderPath"):
+                hk.execute("UPDATE hk.ManagedObject SET FolderPath = ? WHERE ObjectKey = ?", [folder, row["ObjectKey"]])
             flag, note = enricher.protection(row["ObjectType"], row["ObjectId"])
             if flag is None:
                 continue
@@ -314,9 +361,10 @@ def run_discover(settings: Settings) -> int:
                 return 1
 
             enricher = Enricher(cm.query)
+            epp = EppSource(settings.epp_conn)
             notes.extend(migrate_legacy_collection_keys(hk, cm))
             for rule in rules:
-                out, objects = collect_rule(cm, rule, settings, enricher)
+                out, objects = collect_rule(cm, rule, settings, enricher, epp)
                 write_rule(hk, run_id, out, objects, settings.actor)
                 if out.status == "Succeeded":
                     succeeded += 1

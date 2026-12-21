@@ -199,6 +199,17 @@ def test_delete_dry_run_changes_nothing(monkeypatch):
     assert not hk.statements and not hk.stage_runs
 
 
+def test_delete_retention_override_makes_recent_archives_due_and_is_recorded(monkeypatch):
+    hk = FakeHk(objects=_archived_objects())
+    monkeypatch.setattr(delete, "HkDb", lambda _conn: hk)
+    remover = FakeRemover({})
+    assert delete.run_delete(SETTINGS, "Reviewer", runner=remover, today=dt.date(2026, 12, 20),
+                             retention_days=0) == 0
+    assert ("Package", "CAS00003") in remover.calls and ("Package", "CAS00002") not in remover.calls
+    notes = hk.stage_runs[0]["Notes"]
+    assert "5 due, 0 not yet due, 1 Protected" in notes and "OVERRIDE of the standard 30 days" in notes
+
+
 def test_archive_with_snapshot_issues_is_partial(monkeypatch):
     hk = FakeHk(objects=[{"ObjectKey": "Package:CAS00001", "ObjectType": "Package", "ObjectId": "CAS00001",
                           "LifecycleStage": "UnderReview"}])
@@ -317,7 +328,7 @@ class SqliteHk:
             CREATE TABLE hk.ManagedObject (ObjectKey TEXT PRIMARY KEY, ObjectType TEXT, ObjectId TEXT, ObjectName TEXT,
                 SiteCode TEXT, ContentSource TEXT, SizeBytes INTEGER, FirstDiscoveredUtc TEXT, LastSeenUtc TEXT,
                 LifecycleStage TEXT, StageChangedUtc TEXT, IsProtected INTEGER, ProtectionNote TEXT,
-                ProtectionCheckedUtc TEXT);
+                ProtectionCheckedUtc TEXT, FolderPath TEXT);
             CREATE TABLE hk.DiscoveryFinding (FindingId INTEGER PRIMARY KEY, ObjectKey TEXT);
             CREATE TABLE hk.LifecycleEvent (EventId INTEGER PRIMARY KEY, ObjectKey TEXT);
             CREATE TABLE hk.ArchiveRecord (ArchiveId INTEGER PRIMARY KEY, ObjectKey TEXT);
@@ -326,7 +337,8 @@ class SqliteHk:
     def add(self, object_id, stage, name="Pilots", **children):
         key = f"Collection:{object_id}"
         self.db.execute("INSERT INTO hk.ManagedObject VALUES (?, 'Collection', ?, ?, 'CAS', NULL, NULL, "
-                        "'2026-01-01', '2026-12-01', ?, '2026-12-02', 0, NULL, NULL)", [key, object_id, name, stage])
+                        "'2026-01-01', '2026-12-01', ?, '2026-12-02', 0, NULL, NULL, '/Staging')",
+                        [key, object_id, name, stage])
         for table, count in children.items():
             self.db.executemany(f"INSERT INTO hk.{table} (ObjectKey) VALUES (?)", [[key]] * count)
 
@@ -383,6 +395,38 @@ def test_legacy_collection_key_merges_into_a_newly_discovered_record():
         "Collection:CAS00046", "Archived", "Current name")
     assert hk.keys("ArchiveRecord") == ["Collection:CAS00046"]
     assert any("merged" in n for n in notes)
+
+
+def test_retire_migrates_a_legacy_collection_key_before_renaming(monkeypatch):
+    import collector.retire as retire
+
+    class StageHk(SqliteHk):
+        stage_runs = []
+
+        def record_stage_run(self, stage, process, actor, started, status, processed=0, failed=0, notes=None, **_):
+            self.stage_runs.append((stage, status, processed, failed, notes))
+
+        def close(self):
+            pass
+
+    hk = StageHk()
+    hk.add("45", "Archived", ArchiveRecord=1)
+    calls = []
+
+    def runner(cmd, **_kwargs):
+        calls.append(cmd[cmd.index("-ObjectId") + 1])
+        return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(
+            {"Status": "Renamed", "OldName": "Pilots", "NewName": "RETIRED_Pilots", "FolderStatus": "Moved",
+             "FolderPath": "CAS:\\DeviceCollection\\Retired"}))
+
+    monkeypatch.setattr(retire, "HkDb", lambda _conn: hk)
+    monkeypatch.setattr(discover, "CmReader", SiteIdCm)
+    assert retire.run_retire(SETTINGS, "collector", "Collection:45", runner=runner) == 0
+    assert calls == ["CAS00045"]
+    assert hk.keys() == ["Collection:CAS00045"] and hk.keys("ArchiveRecord") == ["Collection:CAS00045"]
+    [row] = hk.query("SELECT ObjectName, FolderPath FROM hk.ManagedObject")
+    assert (row["ObjectName"], row["FolderPath"]) == ("RETIRED_Pilots", "/Retired")
+    assert "Collection:45 -> Collection:CAS00045" in hk.stage_runs[0][4]
 
 
 def test_reconcile_skips_legacy_collection_keys():

@@ -45,6 +45,8 @@ def main(argv: list[str] | None = None) -> int:
                                           "whose deletion date (archive date + 30 days) has passed.")
     p_del.add_argument("--actor", default=None, help="Recorded in the lifecycle event (default: HK_ACTOR).")
     p_del.add_argument("--dry-run", action="store_true", help="Only list the objects that would be deleted.")
+    p_del.add_argument("--retention-days", type=int, default=None, metavar="N",
+                       help="Override the 30-day retention (e.g. 0 = everything archived is due; for testing).")
 
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
@@ -79,8 +81,11 @@ def main(argv: list[str] | None = None) -> int:
         from .retire import run_retire
         return run_retire(settings, args.actor or settings.actor, args.object_key)
     if args.command == "delete":
+        if args.retention_days is not None and not 0 <= args.retention_days <= 3650:
+            parser.error("--retention-days must be between 0 and 3650")
         from .delete import run_delete
-        return run_delete(settings, args.actor or settings.actor, dry_run=args.dry_run)
+        return run_delete(settings, args.actor or settings.actor, dry_run=args.dry_run,
+                          retention_days=args.retention_days)
     parser.error("unknown command")
     return 2
 

@@ -52,6 +52,8 @@ class MappedObject:
     # None = protection could not be determined (flag left unchanged in the database).
     is_protected: bool | None = None
     protection_note: str | None = None
+    # ConfigMgr console folder (ObjectPath, '/' = node root); None = unknown, left unchanged.
+    folder_path: str | None = None
 
     @property
     def object_key(self) -> str:

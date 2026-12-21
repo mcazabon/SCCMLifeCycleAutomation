@@ -30,7 +30,7 @@ VIEW_NAMES = (
 OBJECT_COLUMNS = (
     "ObjectKey", "ObjectType", "ObjectId", "ObjectName", "SiteCode", "ContentSource",
     "SizeBytes", "FirstDiscoveredUtc", "LastSeenUtc", "LifecycleStage", "StageChangedUtc",
-    "OpenFindingCount", "RuleNames", "LastArchivedUtc", "IsProtected", "ProtectionNote",
+    "OpenFindingCount", "RuleNames", "LastArchivedUtc", "IsProtected", "ProtectionNote", "FolderPath",
 )
 RUN_COLUMNS = (
     "RunId", "SiteCode", "SourceServer", "StartedUtc", "CompletedUtc", "DurationSeconds",
@@ -40,7 +40,8 @@ RULE_COLUMNS = (
     "RuleId", "RuleName", "ObjectType", "Category", "IsEnabled", "OpenFindingCount",
     "LastRunUtc", "LastRunStatus",
 )
-HISTORY_COLUMNS = ("ObjectKey", "EventId", "EventUtc", "FromStage", "ToStage", "Actor", "Source", "Notes")
+HISTORY_COLUMNS = ("ObjectKey", "EventId", "EventUtc", "FromStage", "ToStage", "Actor", "Source", "Notes",
+                   "FolderPath")
 STAGE_RUN_COLUMNS = (
     "StageRunId", "Stage", "ProcessName", "CollectionRunId", "StartedUtc", "CompletedUtc", "DurationSeconds",
     "Status", "Actor", "ObjectsProcessed", "ObjectsFailed", "Notes",
@@ -53,6 +54,7 @@ OBJECT_SORTS = {
     "type": "ObjectType",
     "id": "ObjectId",
     "site": "SiteCode",
+    "folder": "FolderPath",
     "stage": "LifecycleStage",
     "size": "SizeBytes",
     "findings": "OpenFindingCount",
@@ -67,13 +69,14 @@ OBJECT_FILTERS = {
     "name": ("ObjectName", "text"),
     "id": ("ObjectId", "text"),
     "site": ("SiteCode", "text"),
+    "folder": ("FolderPath", "text"),
     "rules": ("RuleNames", "text"),
     "size": ("SizeBytes", "bytes"),
     "findings": ("OpenFindingCount", "number"),
     "changed": ("StageChangedUtc", "date"),
 }
-OBJECT_FILTER_LABELS = {"name": "Name", "id": "Object ID", "site": "Site", "rules": "Rules", "size": "Size",
-                        "findings": "Findings", "changed": "Stage changed"}
+OBJECT_FILTER_LABELS = {"name": "Name", "id": "Object ID", "site": "Site", "folder": "Folder", "rules": "Rules",
+                        "size": "Size", "findings": "Findings", "changed": "Stage changed"}
 _COMPARISON = re.compile(r"^\s*(>=|<=|>|<|=)?\s*(.+?)\s*$")
 _DATE = re.compile(r"^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?$")
 DEFAULT_SORT = "changed"
@@ -270,6 +273,15 @@ def friendly_sql_error(exc: Exception) -> tuple[int | None, str]:
     return (int(number.group(1)) if number else None), text
 
 
+_NO_FOLDER = "(SELECT CAST(NULL AS nvarchar(1000)))"
+
+
+def without_folder(sql: str) -> str:
+    """Rewrite a query for a database without the FolderPath column (select-list items keep the name)."""
+    sql = re.sub(r"(?:\ba\.)?\bFolderPath\b(?=\s*(?:,|FROM\b))", f"{_NO_FOLDER} AS FolderPath", sql)
+    return re.sub(r"(?<!AS )(?:\ba\.)?\bFolderPath\b", _NO_FOLDER, sql)
+
+
 class SqlRepository:
     """pyodbc-backed repository. A new connection is opened per call."""
 
@@ -287,6 +299,15 @@ class SqlRepository:
             raise DataUnavailable(f"Cannot connect to the housekeeping database: {exc}", "connection") from exc
 
     def _query(self, sql: str, params: Iterable[Any] = ()) -> list[dict]:
+        try:
+            return self._run(sql, params)
+        except DataUnavailable as exc:
+            # Database not yet redeployed with the additive FolderPath column: show folders as blank.
+            if exc.kind != "schema" or "'FolderPath'" not in str(exc) or "FolderPath" not in sql:
+                raise
+            return self._run(without_folder(sql), params)
+
+    def _run(self, sql: str, params: Iterable[Any] = ()) -> list[dict]:
         import pyodbc
 
         conn = self._connect()
@@ -369,7 +390,7 @@ class SqlRepository:
 
     def archive_exceptions(self, limit: int) -> list[dict]:
         snapshots = self._query(
-            "SELECT TOP (?) a.ArchiveId, a.ObjectKey, a.ArchivedUtc, a.ArchivedBy, "
+            "SELECT TOP (?) a.ArchiveId, a.ObjectKey, a.FolderPath, a.ArchivedUtc, a.ArchivedBy, "
             "snapshot.WarningMessage, snapshot.SectionErrors FROM hk.vw_ArchiveRecord AS a "
             "CROSS APPLY OPENJSON(a.MetadataJson) WITH (WarningMessage nvarchar(max) '$.warning', "
             "SectionErrors nvarchar(max) '$.errors' AS JSON) AS snapshot "

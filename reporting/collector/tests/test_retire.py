@@ -57,6 +57,17 @@ def name_updates(hk):
     return [s for s in hk.statements if s.startswith("UPDATE hk.ManagedObject SET ObjectName")]
 
 
+@pytest.mark.parametrize("path,expected", [
+    ("CAS:\\UserCollection\\Retired", "/Retired"),
+    ("CAS:\\Package\\SCANTEST\\Retired", "/SCANTEST/Retired"),
+    ("CAS:\\Package", "/"),
+    (None, None),
+    ("Retired", None),
+])
+def test_console_folder_converts_provider_path(path, expected):
+    assert retire.console_folder(path) == expected
+
+
 def under_review(**extra):
     return {"ObjectKey": "Package:CAS00001", "ObjectType": "Package", "ObjectId": "CAS00001",
             "ObjectName": "Legacy Viewer", "LifecycleStage": "UnderReview", **extra}

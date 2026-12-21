@@ -57,6 +57,15 @@ a name longer than the ConfigMgr limit or one that is already in use, does not u
 recorded as a **PartiallySucceeded** or **Failed** run under *Retire rename (RETIRED_ prefix) and
 Retired folder move* or the archive run.
 
+### Console folder
+
+Object tables (Objects, rule findings, Archive, Deletion Plan, Deletion log, and the Work Queue
+transitions, deletion audits, archive exceptions and protected objects) show the object's ConfigMgr
+console folder, e.g. `/Retired` or `/SCANTEST/Production` (`/` is the node root). Discover reads it from
+`vFolderMembers` for every tracked object, and Archive/Retire record `/Retired` after the folder move.
+The Objects table can be sorted and filtered by folder (`?f_folder=Retired`). A blank folder (—) means
+it has not been read yet: redeploy the reporting database and run Discover.
+
 ## Pages
 
 | Page | URL | Content |

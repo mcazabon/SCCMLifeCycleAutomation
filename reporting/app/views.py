@@ -545,7 +545,7 @@ def archive():
                            total_size=_sum_size(rows), script_folder=lc.SCRIPT_FOLDER)
 
 
-BASE_CSV_COLUMNS = ("ObjectType", "ObjectId", "ObjectName", "SiteCode", "ContentSource",
+BASE_CSV_COLUMNS = ("ObjectType", "ObjectId", "ObjectName", "SiteCode", "FolderPath", "ContentSource",
                     "SizeBytes", "LastArchivedUtc", "ObjectKey", "DeletionScript")
 
 
@@ -659,7 +659,7 @@ def deletion_plan():
     built = _build_grids((grids.DELETION_PLAN, plan))
     plan_grid = built[grids.DELETION_PLAN.name]
     if export:
-        header = ("ObjectKey", "ObjectType", "ObjectId", "ObjectName", "SiteCode", "LastArchivedUtc",
+        header = ("ObjectKey", "ObjectType", "ObjectId", "ObjectName", "SiteCode", "FolderPath", "LastArchivedUtc",
                   "DueDate", "DueStatus", "SizeBytes")
         return _csv_download(f"{current_env().lower()}-deletion-plan-{today}.csv", header,
                              ([r.get(c) for c in header] for r in plan_grid.rows))

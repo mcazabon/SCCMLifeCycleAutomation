@@ -1,94 +1,61 @@
-# Mock EPP database (EPP_Mock)
+﻿# Mock EPP staging database (SPDW_Staging)
 
-A stand-in for the Enterprise Product Portfolio (EPP) database, used to develop and test the EPP name-based
-reconciliation that drives the SCCM lifecycle automation (Discovery → Archive → Deletion). Records are named after the
-`SCANTEST` objects on the CAS (`CM_CAS`), so each reconciliation outcome and cleanup scenario has a real SCCM object to
-test against.
+A stand-in for the Enterprise Product Portfolio (EPP) staging data that the SCCM lifecycle automation uses to decide
+whether an SCCM **application** or **standard package** may be deleted. It reproduces the production view exactly:
+
+```sql
+SELECT [EPP Status], [Package Name], [Package Short Name]
+FROM [Staging].[dbo].[spdw_vwSFSoftwarePackages]
+```
 
 ## Deploy
 
-```powershell
-.\Deploy-EppMock.ps1 -SqlInstance reporting-sql.example\INSTANCE           # create DB + schema, then RESET seed data
-.\Deploy-EppMock.ps1 -SqlInstance reporting-sql.example\INSTANCE -SkipSeed # schema only; keeps current records
-```
+The instance, database and SCCM source default to `Library\Resources.xml`: the `<spdwsql>` node supplies the instance
+and database (for example `SPDW_Staging`); the `-Environment` (default UAT) site node supplies the SCCM database when
+it is on the same instance.
 
-Replace the example instance before deploying and in `epp-source.mock.json`.
+```powershell
+.\Deploy-EppMock.ps1                 # create/update the schema, load every SCCM package and application,
+                                     # and give every record a NEW random EPP status
+.\Deploy-EppMock.ps1 -KeepStatuses   # add new SCCM objects; existing statuses are kept
+.\Deploy-EppMock.ps1 -SkipSeed       # schema only
+.\Deploy-EppMock.ps1 -SqlInstance SQL01\INST -Database SPDW_Staging -SccmDatabase CM_CAS
+```
 
 | File | Purpose |
 |---|---|
-| `000_create_database.sql` | Creates `EPP_Mock` (`Latin1_General_CI_AS`) if missing |
-| `010_schema.sql` | Schema `epp`, tables, `vw_CurrentLifecycle`, `usp_SetItemStatus`, role `epp_reader` |
-| `020_seed_data.sql` | **Deletes and re-inserts** all mock records (ItemIds 1000–1022) |
-| `epp-source.mock.json` | Source/column/type/status mapping for the lifecycle engine |
+| `000_create_database.sql` | Creates the database if missing |
+| `010_schema.sql` | Status list, `dbo.spdw_SFSoftwarePackages`, `dbo.spdw_vwSFSoftwarePackages`, `dbo.usp_SyncSFSoftwarePackages`, role `epp_reader` |
+| `020_seed_data.sql` | Runs `usp_SyncSFSoftwarePackages` against the SCCM database |
+| `epp-source.mock.json` | Reference: the view, columns and matching rules used by `reporting\collector\collector\epp.py` |
 
 ## Schema
 
-- `epp.LifecycleStatusCode`: EPP's own status codes. These are deliberately different from the normalized statuses.
-- `epp.CatalogItem`: one row per EPP item. `ItemKind` is `APP`, `PKG` or `NULL` (kind not recorded).
-- `epp.CatalogItemLifecycle`: status history. A row with `EffectiveTo IS NULL` holds the current status.
-- `epp.vw_CurrentLifecycle`: the only object the engine should read (`epp_reader` role).
+- `dbo.spdw_SFEppStatus`: the 21 EPP statuses (Ready for Live, Design Build, API Cancelled, Pending Retirement,
+  Functional Testing, No Response From User, Retired, API Completed, Testing Passed, Machine Name Requested,
+  Inbox Update Requested, API Failed, Testing Failed, Retire API, Work in Progress, Live, API Active,
+  Deployment Testing, Cancel Package, API Stop, Source Validation Failed).
+- `dbo.spdw_SFSoftwarePackages`: one row per SCCM object. `SourceType` is `Package` (`SourceID` = PackageID, from
+  `v_Package` PackageType 0) or `Application` (`SourceID` = ModelName, from `fn_ListLatestApplicationCIs`).
+  `PackageName` is the SCCM name; `PackageShortName` is `NAMEALPHANUMERICS_<id>`. Objects no longer in SCCM keep
+  their row with `InSource = 0`.
+- `dbo.spdw_vwSFSoftwarePackages`: the only object the lifecycle engine reads (`epp_reader` role).
+- `dbo.usp_SyncSFSoftwarePackages @SccmDb, @RandomizeAll`: loads SCCM objects and draws a random status per distinct
+  `PackageName`, so SCCM objects that share a name share a status.
 
-The column and status names here deliberately differ from the engine's names. The engine must get them from
-`epp-source.mock.json`; nothing is hardcoded.
+## How the lifecycle engine uses EPP
 
-## Status mapping
+- **Matching**: the SCCM name, without any `RETIRED_` archive prefix, is compared with `[Package Short Name]` and then
+  `[Package Name]` (exact, trimmed, case-insensitive). When a name has several EPP records the least deletable status
+  wins, so one `Live` record keeps the object.
+- **Discover**: the rules *Applications Retired in EPP* and *Standard Packages Retired in EPP* add every application
+  and package whose EPP Status is `Retired`; they then follow the normal review, archive and 30-day retention.
+- **Delete**: every due application and package is re-checked. A non-`Retired` EPP status skips it; when EPP is
+  configured but cannot be read (or returns no rows), all due applications and packages are held back. Objects with
+  no EPP record and other object types are unaffected.
 
-| EPP code | Meaning | Normalized status |
-|---|---|---|
-| `PROD` | In Production | Active |
-| `DEV` | In Development | Unknown |
-| `RTP` | Retirement Pending | Pending Retirement |
-| `EOL` | End of Life | Retired |
-| `DECOM` | Decommissioned | Retired |
-| `LGLHOLD` | Legal Hold | *(unmapped → Unrecognized Status)* |
-
-## Expected reconciliation against CM_CAS
-
-| SCCM object | Type | Expected outcome | EPP status |
-|---|---|---|---|
-| SCANTEST - 7-Zip 23.01 | App | Matched (the `... UAT` record must not match) | Active |
-| SCANTEST - Adobe Reader DC | App | Matched after trim + case-insensitive compare | Active |
-| SCANTEST - EPP - Defender Definition Update | App | Matched | Retired |
-| SCANTEST - EPP - Endpoint Protection Client 4.10 | App | Matched | Active |
-| SCANTEST - EPP - Endpoint Protection Client 4.8 | App | Matched | Retired |
-| SCANTEST - Notepad++ 8.6 | App | Matched (8.5 record must not match) | Pending Retirement |
-| SCANTEST - Retired - Legacy Reporting Client | App | **Status Conflict** (EOL vs PROD) | Conflict |
-| SCANTEST - Staging - Active App | App | Matched | Active |
-| SCANTEST - Staging - Orphaned App A | App | **Ambiguous** (2 records, same status) | — |
-| SCANTEST - Staging - Orphaned App B | App | **Unrecognized Status** (LGLHOLD) | Unknown |
-| SCANTEST - EPP - Endpoint Protection Active | Pkg | Matched | Active |
-| SCANTEST - EPP - Legacy Package (Cancelled) | Pkg | Matched | Retired |
-| SCANTEST - Legacy Tool | Pkg | Matched to the PKG record only (an APP record with the same name is PROD) | Retired |
-| SCANTEST - Retired - Old Utility | Pkg | Matched | Retired |
-| SCANTEST - Staging - Orphaned Package | Pkg | Matched on name only (EPP `ItemKind` is NULL) | Retired |
-| Configuration Manager Client Package | Pkg | Matched | Active |
-| Other built-in packages, USMT | Pkg | **Not Found** | Not Found |
-
-EPP-only records (`SCANTEST - Visio 2016`, `SCANTEST - New Tool (Pilot)`, `Notepad++ 8.5`, `7-Zip 23.01 UAT`) have no
-SCCM object and must never be matched.
-
-To test **Lookup Error**, point `connection.database` at a database that doesn't exist, or deny `epp_reader`.
-
-## Dependency scenarios this data drives (CM_CAS references)
-
-| Parent (task sequence / collection) | Child references → EPP status | Scenario |
-|---|---|---|
-| TS `SCANTEST - Retired - Server 2012 Build` | Legacy Package (Cancelled) → Retired | B: one child; report it, parent evaluated normally |
-| TS `SCANTEST - Server Build With Legacy EPP` | Legacy Package (Cancelled) → Retired | B, and the child is **shared** by 2 TSs, so it must not be deleted while still referenced |
-| TS `SCANTEST - Retired - Win10 Build` | Legacy Tool (Pkg) → Retired | B |
-| TS `SCANTEST - Staging - Orphaned Package TS` | Orphaned Package → Retired (type-less match) | B |
-| TS `SCANTEST - Win11 Standard Build` | Endpoint Protection Active → Active | Not eligible; Active child is retained |
-| Collection `Retired - Targets Active Package` | Old Utility (Retired) + Win10 Build TS | A: more than one deployment; remove only the Retired reference |
-| Collection `EPP - Policy Workstations` | Endpoint Protection Active → Active | Not eligible |
-
-## Revalidation tests
-
-Change a status between the evaluation and execution phases to check the engine re-reads EPP before any (dry-run)
-delete:
+Change a status to test the delete-time re-check:
 
 ```sql
-EXEC EPP_Mock.epp.usp_SetItemStatus @ItemId = 1018, @StatusCode = 'PROD',
-     @ChangedBy = N'EXAMPLE\tester', @ChangeReason = N'Revalidation test: Old Utility reinstated';
+UPDATE SPDW_Staging.dbo.spdw_SFSoftwarePackages SET EPPStatus = N'Live' WHERE PackageName = N'<name>';
 ```
-
-Run `.\Deploy-EppMock.ps1` again with your `-SqlInstance` to reset all records.

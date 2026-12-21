@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from .config import REPO_ROOT, Settings
 from .db import HkDb, utc_now
+from .discover import ensure_collection_keys
 from .mapping import MAX_NAME, parse_object_key
 
 log = logging.getLogger("collector.retire")
@@ -96,17 +97,31 @@ def rename_in_configmgr(object_type: str, object_id: str, runner: Runner | None 
                         data.get("FolderStatus"), data.get("FolderPath"), data.get("FolderMessage"))
 
 
+def console_folder(provider_path: str | None) -> str | None:
+    r"""'CAS:\UserCollection\Retired' -> '/Retired' (the ObjectPath form ConfigMgr reports)."""
+    parts = [p for p in str(provider_path or "").replace("/", "\\").split("\\") if p]
+    if len(parts) < 2 or not parts[0].endswith(":"):
+        return None
+    return "/" + "/".join(parts[2:])
+
+
 def retire_object(hk: HkDb, managed: dict[str, Any], runner: Runner | None = None) -> RenameResult:
-    """Rename one tracked object in ConfigMgr, move it to the Retired folder and record the new name."""
+    """Rename one tracked object in ConfigMgr, move it to the Retired folder and record the new name/folder."""
     result = rename_in_configmgr(managed["ObjectType"], managed["ObjectId"], runner)
+    updates: dict[str, str] = {}
     if result.retired and result.new_name and result.new_name != managed.get("ObjectName"):
+        updates["ObjectName"] = result.new_name[:MAX_NAME]
+    folder = console_folder(result.folder_path) if result.folder_status in ("Moved", "AlreadyInFolder") else None
+    if folder and folder != managed.get("FolderPath"):
+        updates["FolderPath"] = folder
+    if updates:
         try:
-            hk.execute("UPDATE hk.ManagedObject SET ObjectName = ? WHERE ObjectKey = ?",
-                       [result.new_name[:MAX_NAME], managed["ObjectKey"]])
+            hk.execute(f"UPDATE hk.ManagedObject SET {', '.join(f'{c} = ?' for c in updates)} WHERE ObjectKey = ?",
+                       [*updates.values(), managed["ObjectKey"]])
             hk.commit()
         except Exception as exc:
             hk.rollback()
-            result.message = (f"{result.message or ''} Renamed in ConfigMgr, but updating hk.ManagedObject failed: "
+            result.message = (f"{result.message or ''} Updated in ConfigMgr, but updating hk.ManagedObject failed: "
                               f"{type(exc).__name__}: {exc}").strip()
     log_fn = log.info if result.ok else log.warning
     log_fn("Retire %s: %s %s | folder: %s %s", managed["ObjectKey"], result.status, result.message or "",
@@ -147,6 +162,9 @@ def run_retire(settings: Settings, actor: str, object_key: str | None = None,
     notes: list[str] = []
     status = "Failed"
     try:
+        moved: dict[str, str] = {}
+        notes.extend(ensure_collection_keys(settings, hk, moved))
+        object_key = moved.get(object_key, object_key) if object_key else None
         sql = ("SELECT ObjectKey, ObjectType, ObjectId, ObjectName, LifecycleStage FROM hk.ManagedObject "
                "WHERE LifecycleStage = N'Archived'")
         rows = hk.query(sql + (" AND ObjectKey = ?" if object_key else ""), [object_key] if object_key else [])

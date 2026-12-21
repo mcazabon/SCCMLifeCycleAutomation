@@ -1,38 +1,24 @@
-{
-  "description": "EPP source mapping for the mock EPP database. Copy and edit for the real EPP database; the lifecycle engine must not assume these names.",
+﻿{
+  "description": "Reference for the EPP source the lifecycle engine (reporting\\collector\\collector\\epp.py) reads. The connection comes from EPP_DB_CONN or the <spdwsql> node in Library\\Resources.xml; the object, column names and deletable statuses below are fixed in epp.py.",
   "connection": {
-    "server": "reporting-sql.example\\INSTANCE",
-    "database": "EPP_Mock",
-    "authentication": "Windows",
-    "connectTimeoutSeconds": 15,
-    "commandTimeoutSeconds": 30,
-    "maxRetries": 3
+    "server": "SPDWSQL\\INSTANCE",
+    "database": "SPDW_Staging",
+    "authentication": "Windows"
   },
   "source": {
-    "object": "epp.vw_CurrentLifecycle",
+    "object": "dbo.spdw_vwSFSoftwarePackages",
     "columns": {
-      "recordId": "ItemId",
-      "name": "ItemName",
-      "objectType": "ItemKind",
-      "status": "StatusCode",
-      "statusModified": "StatusModifiedOn"
+      "status": "EPP Status",
+      "name": "Package Name",
+      "shortName": "Package Short Name"
     }
   },
   "matching": {
-    "collation": "Latin1_General_CI_AS",
+    "order": ["Package Short Name (exact)", "Package Name (exact)"],
+    "caseInsensitive": true,
     "trimWhitespace": true,
-    "collapseRepeatedWhitespace": false,
-    "allowTypelessMatch": true
+    "ignoreRetiredPrefix": "RETIRED_",
+    "duplicates": "the least deletable status wins (active > blank > Retired)"
   },
-  "objectTypeMap": {
-    "Application": "APP",
-    "Package": "PKG"
-  },
-  "statusMap": {
-    "PROD": "Active",
-    "DEV": "Unknown",
-    "RTP": "Pending Retirement",
-    "EOL": "Retired",
-    "DECOM": "Retired"
-  }
+  "deletableStatuses": ["Retired"]
 }

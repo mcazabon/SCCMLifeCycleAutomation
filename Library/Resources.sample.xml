@@ -6,6 +6,10 @@
   Without a reportingsql node, ConfigMgrHousekeeping on the site's SQL server is used.
   reportingsql sqldbname may only be ConfigMgrHousekeeping (or left out): the deploy and
   Reset-ToBaseline.sql scripts only manage that database, so any other name is refused.
+  spdwsql is the EPP staging database holding dbo.spdw_vwSFSoftwarePackages ([EPP Status],
+  [Package Name], [Package Short Name]); applications and packages are only deleted when their
+  EPP Status is Retired (or they have no EPP record). Tag it for an environment (uat="") or leave
+  it as spdwsql="" to use it for every environment.
 -->
 <sites>
   <site1

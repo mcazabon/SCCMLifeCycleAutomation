@@ -97,6 +97,12 @@ IF COL_LENGTH(N'hk.ManagedObject', N'ProtectionCheckedUtc') IS NULL
     ALTER TABLE hk.ManagedObject ADD ProtectionCheckedUtc datetime2(3) NULL;
 GO
 
+/* ConfigMgr console folder (additive, reporting only): the object's ObjectPath within its
+   console node, e.g. /Retired or /SCANTEST/Production; '/' is the node root. NULL = unknown. */
+IF COL_LENGTH(N'hk.ManagedObject', N'FolderPath') IS NULL
+    ALTER TABLE hk.ManagedObject ADD FolderPath nvarchar(1000) NULL;
+GO
+
 /* ---------------------------------------------------------------------------
    hk.DiscoveryFinding
 --------------------------------------------------------------------------- */

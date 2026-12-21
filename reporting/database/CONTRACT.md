@@ -67,6 +67,7 @@ Only (stage, type) combinations that have ≥1 object appear.
 | IsProtected | bit | *(additive)* 1 when the ConfigMgr comment/description contains `SkipAutomationRemoval` (reported as **Protected**) |
 | ProtectionNote | nvarchar(400) null | *(additive)* the captured comment/description when protected |
 | ProtectionCheckedUtc | datetime2 null | *(additive)* when the collector last read the comment; null if never checked |
+| FolderPath | nvarchar(1000) null | *(additive)* ConfigMgr console folder from `vFolderMembers.ObjectPath` (e.g. `/Retired`, `/SCANTEST/Production`); `/` = node root; null = not yet read (or a type without console folders). Refreshed by Discover and set to `/Retired` by Archive/Retire after the folder move |
 
 ### `hk.vw_RunHistory`
 | Column | Type | Notes |
@@ -118,6 +119,7 @@ Only (stage, type) combinations that have ≥1 object appear.
 | Actor | nvarchar(256) |
 | Source | nvarchar(20) |
 | Notes | nvarchar(max) null |
+| FolderPath | nvarchar(1000) null *(additive)* the object's current console folder |
 
 ### `hk.vw_ScriptTestSummary` (latest import batch only)
 | Column | Type |
@@ -135,7 +137,7 @@ Empty until `python -m collector import-tests` has been run.
 ### Additive views
 - `hk.vw_RuleRunResult(RunId, RuleId, RuleName, ObjectType, Status, RawRowCount, ObjectCount, DurationMs, ErrorMessage, CompletedUtc)` – per-run rule outcomes; Work Queue diagnostics include `ErrorMessage` on successful rules when warnings were recorded.
 - `hk.vw_ObjectFindings(FindingId, RunId, RuleId, RuleName, ObjectKey, FoundUtc, DetailsJson, IsCurrent)` – finding drill-down; DetailsJson = the source row as a JSON object.
-- `hk.vw_ArchiveRecord(ArchiveId, ObjectKey, ArchivedUtc, ArchivedBy, ContentSourcePath, MetadataJson)` – archive snapshots; the Work Queue reads the collector's optional `warning` and `errors` fields from `MetadataJson`. The JSON query requires database compatibility level 130 or later.
+- `hk.vw_ArchiveRecord(ArchiveId, ObjectKey, ArchivedUtc, ArchivedBy, ContentSourcePath, MetadataJson, FolderPath)` – archive snapshots (FolderPath = the object's current console folder); the Work Queue reads the collector's optional `warning` and `errors` fields from `MetadataJson`. The JSON query requires database compatibility level 130 or later.
 - `hk.vw_StageProcessRun(StageRunId, Stage, ProcessName, CollectionRunId, StartedUtc, CompletedUtc, DurationSeconds, Status, Actor, ObjectsProcessed, ObjectsFailed, Notes)` – lifecycle stage process runs (Work Queue "Process runs by stage").
 - `hk.vw_RuleLatestSuccess(RuleId, RunId, CompletedUtc)`, `hk.vw_CurrentFinding(...)` – helpers.
 
@@ -166,6 +168,7 @@ Inserts a `Running` run; returns `SELECT RunId` and sets the OUTPUT parameter.
 ### `hk.usp_UpsertDiscoveredObject` *(additive, collector only)*
 Creates/refreshes a ManagedObject from a discovery row. Optional `@IsProtected` / `@ProtectionNote`
 set the Protected flag (SkipAutomationRemoval); `@IsProtected = NULL` leaves the stored flag unchanged.
+Optional `@FolderPath` records the console folder; NULL leaves the stored folder unchanged.
 
 ### `hk.usp_RecordStageRun @Stage, @ProcessName, @Actor, @StartedUtc, @Status [, @ObjectsProcessed, @ObjectsFailed, @CollectionRunId, @Notes]` *(additive, collector only)*
 Inserts one completed `hk.StageProcessRun` row (CompletedUtc = now) and returns `SELECT StageRunId`.

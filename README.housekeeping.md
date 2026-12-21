@@ -97,10 +97,12 @@ records the failed section in the Work Queue's archive process run.
 Collections are tracked by their collection ID (`v_Collections.SiteID`, for
 example `Collection:CAS00046`). Earlier versions stored the internal
 `v_Collections.CollectionID` number (`Collection:46`), which ConfigMgr cmdlets
-cannot find. Discover re-keys those records at the start of each run, keeping
+cannot find. Discover, Archive, Retire and Delete re-key those records before
+they do anything else, keeping
 their findings, lifecycle history and archive records; if the collection was
 already re-discovered under its new key, the records are merged and the later
-lifecycle stage is kept (an Excluded record is left Excluded). Run Retire afterwards to rename and move them.
+lifecycle stage is kept (an Excluded record is left Excluded). A legacy key passed
+to `--object` (for example `Collection:46`) is mapped to its new key.
 Reconcile skips any record it could not re-key.
 The relationship query requires `vSMS_CollectionDependencies`
 (`SourceCollectionID`, `DependentCollectionID`, and `RelationshipType`), as shown in
@@ -128,6 +130,13 @@ to **Deleted**. A single process run is recorded on the Work Queue tab.
 
 - Before deleting, the script re-reads the object's comment or description. If it contains
   `SkipAutomationRemoval`, the object is skipped.
+- Applications and standard packages are re-checked against EPP
+  (`dbo.spdw_vwSFSoftwarePackages` in the `<spdwsql>` database from `Library\Resources.xml`, or
+  `EPP_DB_CONN`). One whose EPP Status is not `Retired` is skipped. If EPP is configured but
+  can't be read, every due application and package is held back and reported as failed.
+  Objects with no EPP record are deleted as normal. The Discover rules *Applications Retired in
+  EPP* and *Standard Packages Retired in EPP* bring EPP-Retired objects into the lifecycle; see
+  [reporting/epp-mock/README.md](reporting/epp-mock/README.md).
 - Objects already missing from ConfigMgr are left for Reconcile to mark Deleted.
 - Content source folders are **not** deleted.
 - Deployments are not deleted; use the `-Group` deployment scripts below.
@@ -137,9 +146,15 @@ to **Deleted**. A single process run is recorded on the Work Queue tab.
 
 `-Actor` defaults to the current user.
 
+For testing, `-RetentionDays N` (0–3650) overrides the 30-day retention; `0` makes every archived,
+unprotected object due now. The override is printed as a warning and recorded in the Delete stage
+run notes and each object's Deleted event. Protected objects are still skipped.
+
 ```powershell
 .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Environment UAT          # preview the due objects
 .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Environment UAT -Apply   # delete them
+.\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Environment UAT -RetentionDays 0          # preview, ignoring retention
+.\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Environment UAT -RetentionDays 0 -Apply   # delete now (testing)
 ```
 
 #### Delete a prepared group (deletion scripts with configured inputs)

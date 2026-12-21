@@ -66,6 +66,7 @@ COLLECTION_RUNS = TableSpec(
 _EVENT_COLUMNS = (
     _date("EventUtc", "Changed (UTC)"),
     Column("ObjectKey", "Object", fmt="objectkey"),
+    Column("FolderPath", "Folder", "choice", fmt="path"),
     Column("FromStage", "Previous stage", **STAGE),
     Column("Actor", "Actor"),
     Column("Source", "Source", "choice"),
@@ -96,6 +97,7 @@ ARCHIVE_EXCEPTIONS = TableSpec(
     empty="No archive exceptions recorded.", columns=(
         _number("ArchiveId", "Archive", "mono"),
         Column("ObjectKey", "Object", fmt="objectkey"),
+        Column("FolderPath", "Folder", "choice", fmt="path"),
         _date("ArchivedUtc", "Archived (UTC)"),
         Column("ArchivedBy", "Actor"),
         Column("Section", "Section", "choice"),
@@ -107,6 +109,7 @@ PROTECTED_OBJECTS = TableSpec(
     default_direction="asc", empty="No protected objects captured.", columns=(
         Column("ObjectName", "Object", fmt="object"),
         Column("ObjectType", "Type", "choice"),
+        Column("FolderPath", "Folder", "choice", fmt="path"),
         Column("LifecycleStage", "Stage", **STAGE),
         Column("Attention", "Status", kind="choice", fmt="status"),
         Column("ProtectionNote", "ConfigMgr comment / description", fmt="longtext"),
@@ -129,6 +132,7 @@ _ARCHIVE_COLUMNS = (
     Column("ObjectName", "Name", fmt="object"),
     Column("ObjectId", "Object ID", fmt="mono"),
     Column("SiteCode", "Site", "choice"),
+    Column("FolderPath", "Folder", "choice", fmt="path"),
     Column("ContentSource", "Content source", fmt="path"),
     _number("SizeBytes", "Size", "bytes"),
     _date("ArchivedUtc", "Archived (UTC)"),
@@ -151,6 +155,7 @@ DELETION_PLAN = TableSpec(
         Column("ObjectType", "Type", "choice"),
         Column("ObjectId", "Object ID", fmt="mono"),
         Column("SiteCode", "Site", "choice"),
+        Column("FolderPath", "Folder", "choice", fmt="path"),
         _date("LastArchivedUtc", "Archived (UTC)"),
         _date("DueDate", "Proposed deletion (UTC)"),
         Column("DueStatus", "Status", "choice", order=DUE_ORDER),
@@ -164,6 +169,7 @@ DELETION_LOG = TableSpec(
         Column("ObjectType", "Type", "choice"),
         Column("ObjectId", "Object ID", fmt="mono"),
         Column("SiteCode", "Site", "choice"),
+        Column("FolderPath", "Last folder", "choice", fmt="path"),
         _date("LastArchivedUtc", "Archived (UTC)"),
         _date("StageChangedUtc", "Deleted (UTC)"),
         _number("SizeBytes", "Reclaimed", "bytes"),

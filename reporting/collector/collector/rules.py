@@ -21,6 +21,8 @@ class RuleSpec:
     source_col: str | None = None
     site_col: str | None = None
     wrapper_sql: str | None = None
+    # Keep only objects whose name matches an EPP record with EPP Status 'Retired' (collector/epp.py).
+    epp_retired: bool = False
 
 
 _APP_COLS = "ModelName AS ObjectId, DisplayName AS ObjectName, SourceSite AS SiteCode, CI_ID"
@@ -37,6 +39,9 @@ WHERE IsDeployed = 0 AND IsExpired = 0 AND NumberOfDependentTS = 0"""),
 
     "Application deployments with 0 deployment results or targeted at 0 resources": RuleSpec(
         "Deployment", "AssignmentID", name_template=_DEPLOY_NAME),
+
+    "Applications Retired in EPP": RuleSpec(
+        "Application", "ObjectId", "ObjectName", site_col="SiteCode", epp_retired=True),
 
     "Boot images not referenced by a Task Sequence": RuleSpec(
         "BootImage", "PackageID", "Name", source_col="PkgSourcePath"),
@@ -144,6 +149,9 @@ WHERE IsDeployed = 0"""),
 
     "Standard Packages not deployed or referenced in a Task Sequence": RuleSpec(
         "Package", "PackageID", "Name", source_col="PkgSourcePath"),
+
+    "Standard Packages Retired in EPP": RuleSpec(
+        "Package", "PackageID", "Name", source_col="PkgSourcePath", site_col="SourceSite", epp_retired=True),
 
     "Superseded Applications": RuleSpec(
         "Application", "ObjectId", "ObjectName", site_col="SiteCode",

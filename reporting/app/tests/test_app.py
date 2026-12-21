@@ -282,6 +282,27 @@ def test_objects_page_column_filters_and_sort(client):
     assert "Ignored filter for Size" in html and "Contoso Viewer" in html
 
 
+def test_older_database_without_folder_column_still_lists_objects():
+    from app.data import without_folder
+    sql = ("SELECT ObjectKey, FolderPath, ObjectName FROM hk.vw_ObjectCurrentState WHERE FolderPath LIKE ? "
+           "ORDER BY FolderPath ASC, ObjectKey ASC")
+    out = without_folder(sql)
+    assert "FolderPath LIKE" not in out and "ORDER BY FolderPath" not in out
+    assert out.count("AS FolderPath") == 1
+    assert without_folder("SELECT a.ArchiveId, a.FolderPath, a.ArchivedUtc FROM x AS a").count("AS FolderPath") == 1
+    assert without_folder("SELECT Notes, FolderPath FROM recent").endswith("AS FolderPath FROM recent")
+
+
+def test_folder_column_filters_objects_and_shows_on_work_queue(client):
+    table = _table(client.get("/objects?f_folder=retired&sort=folder&dir=asc").get_data(as_text=True), "Objects")
+    assert ">Folder<" in table and "/Retired" in table and "RETIRED_Old Office Package" in table
+    assert "Contoso Viewer" not in table and "/Production" not in table
+    html = client.get("/work-queue").get_data(as_text=True)
+    assert "/Retired" in _table(html, "Archive exceptions")
+    assert build_object_filter(ObjectQuery(columns={"folder": "/Retired"})) == (
+        " WHERE FolderPath LIKE ?", ["%/Retired%"])
+
+
 def test_choice_filters_are_links_that_apply_immediately(client):
     # Scripts are blocked, so picking a Type/Stage must be a link carrying the rest of the state.
     html = client.get("/objects?f_name=windows&sort=size&dir=asc").get_data(as_text=True)

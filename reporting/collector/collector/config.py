@@ -29,6 +29,7 @@ class Settings:
     site_code: str
     rules_dir: Path
     actor: str
+    epp_conn: str | None = None   # EPP staging database (dbo.spdw_vwSFSoftwarePackages); None = not configured
 
     @property
     def cm_server(self) -> str:
@@ -54,4 +55,5 @@ def load_settings(environ=None) -> Settings:
         site_code=(environ.get("HK_SITE_CODE") or (resource.site_code if resource else "CAS"))[:3].upper(),
         rules_dir=Path(environ.get("HK_RULES_DIR") or (REPO_ROOT / "SQL Queries")),
         actor=environ.get("HK_ACTOR") or "collector",
+        epp_conn=environ.get("EPP_DB_CONN") or (resource.epp_conn if resource else None),
     )

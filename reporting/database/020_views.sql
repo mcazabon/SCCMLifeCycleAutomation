@@ -72,7 +72,8 @@ SELECT
                AND m.LastSeenUtc < lr.StartedUtc THEN 1 ELSE 0 END AS bit) AS IsMissingFromSource,
     m.IsProtected,
     m.ProtectionNote,
-    m.ProtectionCheckedUtc
+    m.ProtectionCheckedUtc,
+    m.FolderPath
 FROM hk.ManagedObject m
 OUTER APPLY (
     SELECT COUNT(DISTINCT c.RuleId) AS OpenFindingCount
@@ -189,8 +190,10 @@ SELECT
     e.ToStage,
     e.Actor,
     e.Source,
-    e.Notes
-FROM hk.LifecycleEvent e;
+    e.Notes,
+    m.FolderPath
+FROM hk.LifecycleEvent e
+LEFT JOIN hk.ManagedObject m ON m.ObjectKey = e.ObjectKey;
 GO
 
 /* ---------------------------------------------------------------------------
@@ -236,8 +239,9 @@ GO
 --------------------------------------------------------------------------- */
 CREATE OR ALTER VIEW hk.vw_ArchiveRecord
 AS
-SELECT a.ArchiveId, a.ObjectKey, a.ArchivedUtc, a.ArchivedBy, a.ContentSourcePath, a.MetadataJson
-FROM hk.ArchiveRecord a;
+SELECT a.ArchiveId, a.ObjectKey, a.ArchivedUtc, a.ArchivedBy, a.ContentSourcePath, a.MetadataJson, m.FolderPath
+FROM hk.ArchiveRecord a
+LEFT JOIN hk.ManagedObject m ON m.ObjectKey = a.ObjectKey;
 GO
 
 /* ---------------------------------------------------------------------------

@@ -46,7 +46,7 @@
 {# Paged object list (Objects page and Rule detail). Sorting and the column filters run in SQL; ``args`` is the
    current query state for sort and page links and ``form`` the id of the GET form the filter inputs submit. #}
 {% macro object_table(rows, query=none, endpoint=none, args=none, form=none, types=(), show_stage=true) -%}
-{% set columns = [('name', 'Name', 'f_name'), ('type', 'Type', 'type'), ('id', 'Object ID', 'f_id'), ('site', 'Site', 'f_site')]
+{% set columns = [('name', 'Name', 'f_name'), ('type', 'Type', 'type'), ('id', 'Object ID', 'f_id'), ('site', 'Site', 'f_site'), ('folder', 'Folder', 'f_folder')]
    + ([('stage', 'Stage', 'stage')] if show_stage else [])
    + [('size', 'Size', 'f_size'), ('findings', 'Findings', 'f_findings'), ('rules', 'Rules', 'f_rules'), ('changed', 'Stage changed', 'f_changed')] %}
 {% if query and query.column_conditions()[1] %}<p class="flash flash-error small" role="status">Ignored filter for {{ query.column_conditions()[1] | join(', ') }}: use a number such as <code>&gt;0</code> or <code>&lt;=1GB</code>, or a date such as <code>2026-12</code> or <code>&gt;=2026-12-01</code>.</p>{% endif %}
@@ -57,7 +57,7 @@
       {% set active = query and query.sort == key %}
       <th{% if key in ('size', 'findings') %} class="num"{% endif %}{% if active %} aria-sort="{{ 'ascending' if query.direction == 'asc' else 'descending' }}"{% endif %}>
       {%- if endpoint and query -%}
-        {% set next_dir = 'asc' if (active and query.direction == 'desc') or (not active and key in ('name','type','id','site','stage','rules')) else 'desc' %}
+        {% set next_dir = 'asc' if (active and query.direction == 'desc') or (not active and key in ('name','type','id','site','folder','stage','rules')) else 'desc' %}
         <a class="sort{{ ' active' if active }}" href="{{ url_for(endpoint, **dict(args, sort=key, dir=next_dir, page=1)) }}">{{ label }}{% if active %}<span aria-hidden="true">{{ ' ▲' if query.direction == 'asc' else ' ▼' }}</span>{% endif %}</a>
       {%- else %}{{ label }}{% endif -%}
       </th>
@@ -81,7 +81,7 @@
         {% endcall %}
       {% else %}
         <input type="search" name="{{ field }}" value="{{ query.columns.get(key, '') }}" form="{{ form }}" aria-label="Filter {{ label }}" maxlength="200"
-               placeholder="{{ 'e.g. >1GB' if key == 'size' else 'e.g. >0' if key == 'findings' else 'e.g. >=2026-12-01' if key == 'changed' else 'Contains…' }}">
+               placeholder="{{ 'e.g. >1GB' if key == 'size' else 'e.g. >0' if key == 'findings' else 'e.g. >=2026-12-01' if key == 'changed' else 'e.g. /Retired' if key == 'folder' else 'Contains…' }}">
       {% endif %}
     </th>
     {% endfor %}
@@ -95,6 +95,7 @@
       <td>{{ o.ObjectType }}</td>
       <td class="mono">{{ o.ObjectId }}</td>
       <td>{{ o.SiteCode }}</td>
+      <td class="mono small">{{ o.FolderPath or '—' }}</td>
       {% if show_stage %}<td>{{ stage_badge(o.LifecycleStage) }}</td>{% endif %}
       <td class="num">{{ o.SizeBytes | bytes }}</td>
       <td class="num">{{ o.OpenFindingCount | num }}</td>

@@ -15,6 +15,7 @@ from typing import Any
 from .cmqueries import archive_sections
 from .config import Settings
 from .db import CmReader, HkDb, dumps, jsonable_row, utc_now
+from .discover import ensure_collection_keys
 from .lifecycle import InvalidTransitionError, validate_transition
 from .mapping import parse_object_key, protection_note
 from .retire import RETIRED_PREFIX, Runner, describe, retire_object
@@ -56,6 +57,7 @@ def archive_candidates(settings: Settings) -> tuple[list[dict[str, Any]], list[d
     """UnderReview objects split into (to archive, Protected and skipped)."""
     hk = HkDb(settings.hk_conn)
     try:
+        ensure_collection_keys(settings, hk)
         rows = hk.query(CANDIDATES_SQL)
         hk.commit()
     finally:
@@ -115,6 +117,11 @@ def run_archive(settings: Settings, object_key: str, actor: str, notes: str | No
         return 1
 
     try:
+        moved: dict[str, str] = {}
+        ensure_collection_keys(settings, hk, moved)
+        if object_key in moved:
+            log.info("%s is now tracked as %s.", object_key, moved[object_key])
+            object_key = moved[object_key]
         rows = hk.query("SELECT * FROM hk.ManagedObject WHERE ObjectKey = ?", [object_key])
         hk.commit()
         if not rows:

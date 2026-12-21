@@ -16,6 +16,7 @@
   <div><dt>Object type</dt><dd>{{ obj.ObjectType }}</dd></div>
   <div><dt>Object ID</dt><dd class="mono">{{ obj.ObjectId }}</dd></div>
   <div><dt>Site</dt><dd>{{ obj.SiteCode }}</dd></div>
+  <div><dt>Console folder</dt><dd class="mono">{{ obj.FolderPath or '—' }}</dd></div>
   <div><dt>Protection</dt><dd>{{ 'Protected' if obj.IsProtected else 'Not protected' }}</dd></div>
   <div><dt>Size</dt><dd>{{ obj.SizeBytes | bytes }}</dd></div>
   <div><dt>First discovered (UTC)</dt><dd>{{ obj.FirstDiscoveredUtc | dt }}</dd></div>

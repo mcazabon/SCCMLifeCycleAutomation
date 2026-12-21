@@ -94,6 +94,8 @@ class DemoRepository:
                 "LastArchivedUtc": changed if stage in (lc.ARCHIVED, lc.DELETED) else None,
                 "IsProtected": f"{otype}:{oid}" in protected,
                 "ProtectionNote": protected.get(f"{otype}:{oid}"),
+                "FolderPath": "/Retired" if stage in (lc.ARCHIVED, lc.DELETED) else
+                              "/" if otype == "Collection" else "/Production",
             })
             self.history.append({"ObjectKey": f"{otype}:{oid}", "EventId": i * 10, "EventUtc": now - timedelta(days=30),
                                  "FromStage": None, "ToStage": lc.DISCOVERED, "Actor": "collector",
@@ -182,6 +184,10 @@ class DemoRepository:
     def run_history(self, limit=50):
         return copy.deepcopy(self.runs[: int(limit)])
 
+    def _with_folder(self, rows):
+        folders = {o["ObjectKey"]: o.get("FolderPath") for o in self.objects_data}
+        return [dict(r, FolderPath=folders.get(r["ObjectKey"])) for r in copy.deepcopy(rows)]
+
     def stage_activity(self, limit_per_stage):
         counts = dict.fromkeys(lc.STAGES, 0)
         recent = []
@@ -190,7 +196,7 @@ class DemoRepository:
             if counts[stage] < limit_per_stage:
                 recent.append(event)
                 counts[stage] += 1
-        return copy.deepcopy(recent)
+        return self._with_folder(recent)
 
     def stage_runs(self, limit_per_stage):
         counts = dict.fromkeys(lc.STAGES, 0)
@@ -205,7 +211,7 @@ class DemoRepository:
         return copy.deepcopy(self.diagnostics[:limit])
 
     def archive_exceptions(self, limit):
-        return copy.deepcopy(self.exceptions[:limit])
+        return self._with_folder(self.exceptions[:limit])
 
     def timeline(self, days=90):
         counts: dict[tuple, int] = {}

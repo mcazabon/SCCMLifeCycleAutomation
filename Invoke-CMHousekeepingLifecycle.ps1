@@ -12,7 +12,8 @@
     ConfigMgr with the RETIRED_ prefix and moves it into the Retired console folder; run Retire to do this
     for objects archived from the reporting site (or to retry a failed rename or move). With no -Group, Delete lists every Archived
     object that is not Protected and was archived at least 30 days ago (the Deletion Plan); add -Apply
-    to delete them from ConfigMgr and move them to Deleted. Each object's comment or description is
+    to delete them from ConfigMgr and move them to Deleted. -RetentionDays overrides the 30 days for
+    testing (0 = every archived object is due); the override is recorded in the Delete stage run. Each object's comment or description is
     re-checked for SkipAutomationRemoval first, and content source folders are not deleted. With -Group,
     Delete runs the existing deletion script with the inputs configured in it: prepare it from the
     matching Archive export, preview Delete, then use -Apply to run it.
@@ -20,6 +21,9 @@
     Connections come from HK_DB_CONN and CM_DB_CONN when they are set in this session;
     otherwise from the -Environment (default UAT) nodes in Library\Resources.xml. For Delete,
     Resources.xml also supplies CM_SQL_SERVER and CM_SQL_DATABASE to the content-source scripts.
+    The <spdwsql> node supplies EPP_DB_CONN (the EPP staging database): Discover then flags
+    applications and packages whose EPP Status is Retired, and Delete re-checks the EPP status of
+    every application and package before deleting it.
 
 .EXAMPLE
     .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Discover
@@ -52,6 +56,9 @@
     .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Environment UAT -Apply
 
 .EXAMPLE
+    .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Environment UAT -RetentionDays 0 -Apply
+
+.EXAMPLE
     .\Invoke-CMHousekeepingLifecycle.ps1 -Stage Delete -Group Package
 
 .EXAMPLE
@@ -75,6 +82,9 @@ param(
     [string]$Group,
     [switch]$Apply,
 
+    [ValidateRange(0, 3650)]
+    [int]$RetentionDays,
+
     [string]$PythonPath = (Join-Path $PSScriptRoot 'reporting\.venv\Scripts\python.exe'),
 
     [ValidatePattern('\A[A-Za-z0-9]{8}\z')]
@@ -92,8 +102,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Use-HKResourceSettings {
-    # Fills unset HK_DB_CONN, CM_DB_CONN, CM_SQL_SERVER, CM_SQL_DATABASE, HK_SITE_CODE and HK_SITE_SERVER
-    # from Library\Resources.xml. Returns the names it set so they can be cleared afterwards.
+    # Fills unset HK_DB_CONN, CM_DB_CONN, CM_SQL_SERVER, CM_SQL_DATABASE, HK_SITE_CODE, HK_SITE_SERVER
+    # and EPP_DB_CONN from Library\Resources.xml. Returns the names it set so they can be cleared afterwards.
     $reader = Join-Path $PSScriptRoot 'Library\Resources.ps1'
     if (-not (Test-Path -LiteralPath $reader -PathType Leaf) -or -not (Test-Path -LiteralPath $ResourcesPath -PathType Leaf)) {
         return @()
@@ -120,6 +130,9 @@ if ($PSBoundParameters.ContainsKey('TaskSequenceId') -and
 }
 if ($Stage -ne 'Delete' -and ($PSBoundParameters.ContainsKey('Group') -or $Apply)) {
     throw '-Group and -Apply are only valid with -Stage Delete.'
+}
+if ($PSBoundParameters.ContainsKey('RetentionDays') -and ($Stage -ne 'Delete' -or $Group)) {
+    throw '-RetentionDays is only valid with -Stage Delete (without -Group).'
 }
 
 if ($Stage -eq 'Delete' -and $Group) {
@@ -182,7 +195,13 @@ $deletePreview = $false
 if ($Stage -eq 'Delete') {
     if ([string]::IsNullOrWhiteSpace($Actor)) { $Actor = "$env:USERDOMAIN\$env:USERNAME" }
     $collectorArgs = @('delete', '--actor', $Actor)
-    $target = "every Archived object that is not Protected and was archived at least 30 days ago, as $Actor"
+    $retention = 30
+    if ($PSBoundParameters.ContainsKey('RetentionDays')) {
+        $retention = $RetentionDays
+        $collectorArgs += @('--retention-days', "$RetentionDays")
+        if ($RetentionDays -ne 30) { Write-Warning "Retention override: objects archived at least $RetentionDays day(s) ago are due for deletion (standard is 30)." }
+    }
+    $target = "every Archived object that is not Protected and was archived at least $retention day(s) ago, as $Actor"
     # Like the -Group scripts, Delete only lists the due objects unless -Apply is given.
     $deletePreview = -not $Apply -or $WhatIfPreference
 }

@@ -8,7 +8,7 @@
       Unreferenced          not deployed and/or not referenced by a task sequence/baseline/ADR
       NotDeployed           enabled object with no deployment
       Disabled              object disabled in ConfigMgr
-      Retired / Superseded  application lifecycle state in ConfigMgr
+      Retired / Superseded  application lifecycle state in ConfigMgr, or EPP Status Retired
       Empty                 collection with zero members
       IneffectiveDeployment deployment with 0 results or 0 targeted resources
       StaleActivity         deployment/application with no activity in 180 days
@@ -47,6 +47,10 @@ USING (VALUES
   N'Operating system upgrade packages not referenced by any task sequence.'),
  (N'Retired Applications', N'Application', N'Retired',
   N'Applications marked as retired (expired) in ConfigMgr.'),
+ (N'Applications Retired in EPP', N'Application', N'Retired',
+  N'Applications whose EPP record (dbo.spdw_vwSFSoftwarePackages) has EPP Status Retired. Re-checked against EPP before deletion.'),
+ (N'Standard Packages Retired in EPP', N'Package', N'Retired',
+  N'Standard packages (PackageType 0) whose EPP record (dbo.spdw_vwSFSoftwarePackages) has EPP Status Retired. Re-checked against EPP before deletion.'),
  (N'Software Update Deployment Packages not referenced by an Automatic Deployment Rule', N'UpdatePackage', N'Unreferenced',
   N'Software update deployment packages not referenced by an ADR. Not being referenced by an ADR does not mean they are unused by individual software update deployments.'),
  (N'Software Update Groups not deployed', N'SoftwareUpdateGroup', N'NotDeployed',

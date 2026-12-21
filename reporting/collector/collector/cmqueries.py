@@ -62,6 +62,19 @@ PROTECTION_SQL: dict[str, tuple[str, str]] = {
     **{t: ("packageComment", PACKAGE_COMMENT_SQL) for t in PACKAGE_TYPES},
 }
 
+# ---------------------------------------------------------------------------
+# Console folder. vFolderMembers.InstanceKey is the package ID, collection ID (SiteID) or
+# CI ModelName, i.e. our ObjectId. Objects with no folder membership sit at the node root.
+# ---------------------------------------------------------------------------
+FOLDER_SQL = "SELECT InstanceKey AS ObjectId, ObjectPath FROM vFolderMembers"
+ROOT_FOLDER = "/"
+# Types whose ObjectId is known to match InstanceKey, so "no membership" means the root folder.
+ROOT_FOLDER_TYPES = frozenset({
+    "Application", "Package", "DriverPackage", "TaskSequence", "BootImage", "OSImage", "OSUpgradePackage",
+    "Collection", "ConfigurationItem", "ConfigurationBaseline",
+})
+MAX_FOLDER = 1000
+
 
 class Enricher:
     """Lazily loads per-type lookup tables and fills ContentSource/SizeBytes/SiteCode."""
@@ -70,7 +83,25 @@ class Enricher:
         self._query = query
         self._cache: dict[str, dict[str, dict[str, Any]]] = {}
         self._comments: dict[str, dict[str, list[str]] | None] = {}
+        self._folders: dict[str, str] | None = None
+        self._folders_loaded = False
         self.errors: dict[str, str] = {}
+
+    def folder_path(self, object_type: str, object_id: str) -> str | None:
+        """Console folder of the object ('/' = node root), or None when it cannot be determined."""
+        if not self._folders_loaded:
+            self._folders_loaded = True
+            try:
+                self._folders = {str(r["ObjectId"]).upper(): str(r.get("ObjectPath") or "").strip()[:MAX_FOLDER]
+                                 for r in self._query(FOLDER_SQL) if r.get("ObjectId") is not None}
+            except Exception as exc:  # folder lookup is best-effort
+                self.errors["folder"] = str(exc)
+        if self._folders is None or object_type == "Deployment":
+            return None
+        path = self._folders.get(str(object_id).upper())
+        if path:
+            return path
+        return ROOT_FOLDER if object_type in ROOT_FOLDER_TYPES else None
 
     def _comment_lookup(self, group: str, sql: str) -> dict[str, list[str]] | None:
         """ObjectId (upper case) -> comments, or None if the lookup failed."""
@@ -114,6 +145,7 @@ class Enricher:
         return self._cache[group]
 
     def enrich(self, obj: MappedObject) -> None:
+        obj.folder_path = self.folder_path(obj.object_type, obj.object_id) or obj.folder_path
         if obj.object_type in PACKAGE_TYPES:
             info = self._lookup("package", PACKAGE_ENRICH_SQL).get(obj.object_id)
         elif obj.object_type == "Application":

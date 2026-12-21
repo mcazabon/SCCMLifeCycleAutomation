@@ -209,6 +209,7 @@ GO
    New objects start in Discovered with a NULL -> Discovered lifecycle event.
    Existing objects get LastSeenUtc/name/source/size refreshed; stage untouched.
    @IsProtected NULL leaves the protection flag unchanged (lookup unavailable).
+   @FolderPath NULL leaves the recorded console folder unchanged.
 --------------------------------------------------------------------------- */
 CREATE OR ALTER PROCEDURE hk.usp_UpsertDiscoveredObject
     @ObjectType    nvarchar(50),
@@ -221,7 +222,8 @@ CREATE OR ALTER PROCEDURE hk.usp_UpsertDiscoveredObject
     @Actor         nvarchar(256) = N'collector',
     @RuleName      nvarchar(200) = NULL,
     @IsProtected   bit = NULL,
-    @ProtectionNote nvarchar(400) = NULL
+    @ProtectionNote nvarchar(400) = NULL,
+    @FolderPath    nvarchar(1000) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -242,18 +244,19 @@ BEGIN
            IsProtected   = ISNULL(@IsProtected, IsProtected),
            ProtectionNote = CASE WHEN @IsProtected IS NULL THEN ProtectionNote
                                  WHEN @IsProtected = 1 THEN @ProtectionNote END,
-           ProtectionCheckedUtc = CASE WHEN @IsProtected IS NULL THEN ProtectionCheckedUtc ELSE @SeenUtc END
+           ProtectionCheckedUtc = CASE WHEN @IsProtected IS NULL THEN ProtectionCheckedUtc ELSE @SeenUtc END,
+           FolderPath    = ISNULL(@FolderPath, FolderPath)
      WHERE ObjectKey = @ObjectKey;
 
     IF @@ROWCOUNT = 0
     BEGIN
         INSERT hk.ManagedObject (ObjectKey, ObjectType, ObjectId, ObjectName, SiteCode, ContentSource, SizeBytes,
                                  FirstDiscoveredUtc, LastSeenUtc, LifecycleStage, StageChangedUtc,
-                                 IsProtected, ProtectionNote, ProtectionCheckedUtc)
+                                 IsProtected, ProtectionNote, ProtectionCheckedUtc, FolderPath)
         VALUES (@ObjectKey, @ObjectType, @ObjectId, ISNULL(NULLIF(@ObjectName, N''), @ObjectId), @SiteCode,
                 @ContentSource, @SizeBytes, @SeenUtc, @SeenUtc, N'Discovered', @SeenUtc,
                 ISNULL(@IsProtected, 0), CASE WHEN @IsProtected = 1 THEN @ProtectionNote END,
-                CASE WHEN @IsProtected IS NOT NULL THEN @SeenUtc END);
+                CASE WHEN @IsProtected IS NOT NULL THEN @SeenUtc END, @FolderPath);
 
         INSERT hk.LifecycleEvent (ObjectKey, FromStage, ToStage, EventUtc, Actor, Source, Notes)
         VALUES (@ObjectKey, NULL, N'Discovered', @SeenUtc, @Actor, N'Discovery',
