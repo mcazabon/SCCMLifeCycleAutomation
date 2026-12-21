@@ -159,6 +159,7 @@ DELETION_PLAN = TableSpec(
         _date("LastArchivedUtc", "Archived (UTC)"),
         _date("DueDate", "Proposed deletion (UTC)"),
         Column("DueStatus", "Status", "choice", order=DUE_ORDER),
+        Column("DeletionOutcome", "Last deletion outcome", "choice"),
         _number("SizeBytes", "Size", "bytes"),
     ))
 

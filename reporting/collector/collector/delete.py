@@ -194,6 +194,8 @@ def run_delete(settings: Settings, actor: str, dry_run: bool = False, runner: Ru
         notes.append(summary)
         notes.extend(eppcheck.notes)
         failed += len(eppcheck.held)
+        notes.extend(f"{row['ObjectKey']} NOT deleted (EPP unavailable): Validation could not be completed."
+                     for row in eppcheck.held)
         for row in eppcheck.allowed:
             key = row["ObjectKey"]
             result = delete_in_configmgr(row["ObjectType"], row["ObjectId"], runner)
@@ -229,5 +231,5 @@ def run_delete(settings: Settings, actor: str, dry_run: bool = False, runner: Ru
     finally:
         if not dry_run:
             hk.record_stage_run("Deleted", DELETE_PROCESS, actor, started, status,
-                                processed=deleted, failed=failed, notes="\n".join(notes)[:4000] or None)
+                                processed=deleted, failed=failed, notes="\n".join(notes) or None)
         hk.close()

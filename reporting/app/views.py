@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import math
 import os
+import re
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -28,6 +30,46 @@ NOTES_MAX = 1000
 WORK_QUEUE_LIMIT = 20
 WORK_QUEUE_RUN_LIMIT = 100
 DELETION_PLAN_DAYS = 30
+_DELETE_NOTE = re.compile(
+    r"^(?P<key>\S+:\S+) (?:(?P<action>NOT deleted|not deleted) \((?P<status>[^)\n]+)\):? ?"
+    r"|(?P<reconcile>deleted from ConfigMgr, but marking it Deleted failed: )"
+    r"|(?P<skipped>not deleted: )|(?P<success>deleted from ConfigMgr: ))",
+    re.MULTILINE,
+)
+
+
+def _utc(value):
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _deletion_outcomes(r, rows):
+    archived = {row["ObjectKey"]: _utc(row["LastArchivedUtc"]) for row in rows if row.get("LastArchivedUtc")}
+    if not archived:
+        return {}
+    runs = fetch("deletion outcomes", r.deletion_runs_since, min(archived.values()).replace(tzinfo=None))
+    if runs is None:
+        return None
+    outcomes = {}
+    for run in runs:
+        started = _utc(run["StartedUtc"])
+        notes = run["Notes"]
+        entries = list(_DELETE_NOTE.finditer(notes))
+        for i, entry in enumerate(entries):
+            key = entry["key"]
+            if key not in archived or started < archived[key] or key in outcomes:
+                continue
+            end = entries[i + 1].start() if i + 1 < len(entries) else len(notes)
+            reason = entry["status"]
+            if entry["action"] == "NOT deleted":
+                status = "Failed" if reason == "Failed" else f"Failed ({reason})"
+            elif entry["action"] == "not deleted":
+                status = f"Skipped ({reason})"
+            else:
+                status = ("Reporting update failed" if entry["reconcile"] else
+                          "Skipped" if entry["skipped"] else "Deleted")
+            outcomes[key] = {"status": status, "message": notes[entry.end():end].strip(),
+                             "completed": run["CompletedUtc"]}
+    return outcomes
 
 
 
@@ -485,9 +527,16 @@ def object_detail(key):
     history = fetch("object history", r.object_history, key, default=[])
     if request.args.get("format") == "csv":
         return _report_csv("object-detail", {"Object": [obj], "History": history})
+    outcomes = _deletion_outcomes(r, [obj]) if obj.get("LifecycleStage") == lc.ARCHIVED else {}
+    snapshot = fetch("object archive snapshot", r.archive_snapshot, key, default={}) if (
+        obj.get("LifecycleStage") == lc.ARCHIVED
+    ) else {}
+    metadata = json.loads(snapshot.get("MetadataJson") or "{}")
     read_only = isinstance(r, ReadOnlyRepository)
     actions = () if read_only else lc.allowed_actions(obj.get("LifecycleStage"), bool(obj.get("IsProtected")))
     return render_template("object_detail.html", obj=obj, history=history, actions=actions, read_only=read_only,
+                           deletion_outcome=(outcomes or {}).get(key), deletion_outcomes_unavailable=outcomes is None,
+                           archive_snapshot=snapshot, configmgr_snapshot=metadata.get("configMgr", {}),
                            default_env=env_label(current_app.config["HK_DEFAULT_ENV"]),
                            script=lc.deletion_script_path(obj.get("ObjectType"), obj.get("RuleNames")))
 
@@ -649,18 +698,23 @@ def _deletion_plan(rows, today: date):
 @bp.route("/deletion-plan/export.csv", endpoint="deletion_plan_export")
 def deletion_plan():
     export = request.endpoint == "main.deletion_plan_export"
-    rows = fetch("deletion plan", repo().archived_objects)
+    r = repo()
+    rows = fetch("deletion plan", r.archived_objects)
     if rows is None:
         if export:
             return Response("The deletion plan is unavailable.\r\n", status=503, mimetype="text/plain")
         return render_template("deletion_plan.html", plan=None, days=DELETION_PLAN_DAYS), 503
     today = datetime.now(timezone.utc).date()
     plan, protected, undated = _deletion_plan(rows, today)
+    outcomes = _deletion_outcomes(r, plan)
+    for row in plan:
+        outcome = (outcomes or {}).get(row["ObjectKey"])
+        row["DeletionOutcome"] = outcome["status"] if outcome else ("Unavailable" if outcomes is None else None)
     built = _build_grids((grids.DELETION_PLAN, plan))
     plan_grid = built[grids.DELETION_PLAN.name]
     if export:
         header = ("ObjectKey", "ObjectType", "ObjectId", "ObjectName", "SiteCode", "FolderPath", "LastArchivedUtc",
-                  "DueDate", "DueStatus", "SizeBytes")
+                  "DueDate", "DueStatus", "SizeBytes", "DeletionOutcome")
         return _csv_download(f"{current_env().lower()}-deletion-plan-{today}.csv", header,
                              ([r.get(c) for c in header] for r in plan_grid.rows))
     exported = _grid_export("deletion-plan", "Deletion Plan", built)

@@ -30,6 +30,45 @@
   <div class="wide"><dt>Deletion script</dt><dd class="mono">{{ script or 'No deletion script in this repository for this type' }}</dd></div>
 </dl>
 
+{% if obj.LifecycleStage == 'Archived' %}
+<section class="card" id="deletion-details">
+  <h2>Deletion details</h2>
+  {% if deletion_outcome %}
+  <p><strong>Last recorded outcome: {{ deletion_outcome.status }}</strong> · {{ deletion_outcome.completed | dt }} UTC</p>
+  <pre class="queue-notes">{{ deletion_outcome.message }}</pre>
+  {% elif deletion_outcomes_unavailable %}
+  <p>Deletion outcomes could not be loaded.</p>
+  {% else %}
+  <p>No deletion outcome recorded for this archive.</p>
+  {% endif %}
+  {% set dependencies = configmgr_snapshot.get('collectionDependencies', []) %}
+  {% set limited = configmgr_snapshot.get('limitedCollections', []) %}
+  {% set deployments = configmgr_snapshot.get('deployments', configmgr_snapshot.get('deploymentTargets', [])) %}
+  <h3>Dependencies and deployments at archive time</h3>
+  <p class="muted small">{% if archive_snapshot %}Captured {{ archive_snapshot.ArchivedUtc | dt }} UTC.
+    {% endif %}This is not a live check. Verify dependencies in ConfigMgr before changing them.</p>
+  {% if dependencies or limited or deployments %}
+  <ul>
+    {% for dep in dependencies %}
+    {% set relationship = dep.RelationshipType | string %}
+    <li>Collection <code>{{ dep.DependentCollectionID }}</code> depends on <code>{{ dep.SourceCollectionID }}</code>
+      ({{ {'1': 'Limiting collection', '2': 'Include rule', '3': 'Exclude rule'}.get(relationship, 'Relationship type ' ~ relationship) }}).</li>
+    {% endfor %}
+    {% for collection in limited %}
+    <li>Limited collection: <code>{{ collection.CollectionID }}</code> {{ collection.CollectionName }}</li>
+    {% endfor %}
+    {% for deployment in deployments %}
+    <li>Deployment: <code>{{ deployment.DeploymentID or deployment.AssignmentID or deployment.AdvertisementID or 'ID unavailable' }}</code>
+      {{ deployment.SoftwareName or deployment.AdvertisementName or '' }}
+      {% if deployment.CollectionID %}→ <code>{{ deployment.CollectionID }}</code>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>No collection dependencies or deployment details were captured in the archive snapshot.</p>
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="card">
   <h2>Lifecycle actions</h2>
   {% if actions %}

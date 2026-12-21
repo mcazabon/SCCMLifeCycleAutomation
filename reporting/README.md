@@ -116,7 +116,11 @@ Every report page has **Export CSV** and **Print / Save as PDF** buttons. CSV us
 filters (`?format=csv`); pages with several tables export `Section, Record, Field, Value` rows. If any
 data is unavailable the export returns `503` instead of a partial file. **Print / Save as PDF** opens a
 print layout (`?format=print`) without navigation or forms; use the browser's *Save as PDF* printer.
-The Deletion Plan never schedules or performs deletions.
+The Deletion Plan never schedules or performs deletions. Its **Last deletion outcome** column and CSV
+show recorded results for the current archive, regardless of object type. Select an object to read the
+failure or skip reason and see dependencies and deployments saved in its archive snapshot. Snapshot
+details are not live; confirm them in ConfigMgr before changing any dependencies. Older failures
+omitted from saved process notes cannot be recovered by the report.
 
 The Barclays-style theme is `SCCM\theme.css`, served at `/branding/theme.css`; nothing else in `SCCM\`
 is served, and `SCCM\reference\` must stay outside the web root. `app\static\branding.js` adapts
@@ -234,6 +238,21 @@ with an error.
 objects, findings, lifecycle events, archives, stage process runs, test results and rules), restarts the
 identity columns at 1, and restores the baseline lifecycle stages. The schema, views, procedures and roles
 are kept. Take a backup first if you may need the history.
+
+For a complete UAT test reset, run the wrapper from the repository root:
+
+```powershell
+.\reporting\Reset-UAT.ps1 -EppMockDatabase SPDW_Staging
+```
+
+Pass the name of a dedicated mock database on the UAT SCCM SQL instance. The wrapper does not use the
+configured EPP source as a write target. After confirmation, it refreshes the mock data with new random
+statuses for UAT SCCM packages and applications, then resets UAT reporting history and re-seeds discovery
+rules. Use `-WhatIf` to preview both targets without changing them. Back up the reporting database first if
+its history may be needed. Afterward, run the UAT Discover stage to repopulate reporting objects. For EPP
+testing, make sure UAT's collector is configured to read the dedicated mock database.
+
+To reset only the reporting database without refreshing EPP statuses, use:
 
 ```powershell
 cd .\reporting\database

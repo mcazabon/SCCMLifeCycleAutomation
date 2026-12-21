@@ -470,6 +470,21 @@ class SqlRepository:
     def archived_objects(self) -> list[dict]:
         return self.objects_in_stage(ARCHIVED)
 
+    def deletion_runs_since(self, since: datetime) -> list[dict]:
+        return self._query(
+            "SELECT StartedUtc, CompletedUtc, Notes FROM hk.vw_StageProcessRun "
+            "WHERE Stage = N'Deleted' AND ProcessName = N'Deletion of due archived objects (collector delete)' "
+            "AND StartedUtc >= ? AND Notes IS NOT NULL ORDER BY StartedUtc DESC, StageRunId DESC",
+            [since],
+        )
+
+    def archive_snapshot(self, key: Any) -> dict:
+        rows = self._query(
+            "SELECT TOP (1) ArchivedUtc, MetadataJson FROM hk.vw_ArchiveRecord "
+            "WHERE ObjectKey = ? ORDER BY ArchivedUtc DESC, ArchiveId DESC", [key],
+        )
+        return rows[0] if rows else {}
+
     def deleted_objects(self) -> list[dict]:
         return self.objects_in_stage(DELETED)
 

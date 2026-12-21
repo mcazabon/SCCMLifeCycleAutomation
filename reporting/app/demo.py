@@ -274,6 +274,17 @@ class DemoRepository:
         rows = [h for h in self.history if str(h["ObjectKey"]) == str(key)]
         return sorted(rows, key=lambda h: (h["EventUtc"], h["EventId"]), reverse=True)
 
+    def deletion_runs_since(self, since):
+        return sorted(
+            (row for row in self.stage_runs_data if row["Stage"] == "Deleted"
+             and row["ProcessName"] == "Deletion of due archived objects (collector delete)"
+             and row["StartedUtc"].replace(tzinfo=None) >= since and row.get("Notes")),
+            key=lambda row: (row["StartedUtc"], row["StageRunId"]), reverse=True,
+        )
+
+    def archive_snapshot(self, key):
+        return {}
+
     def archived_objects(self):
         return [copy.deepcopy(o) for o in self.objects_data if o["LifecycleStage"] == lc.ARCHIVED]
 

@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 import re
 from datetime import date, datetime, timedelta, timezone
 
@@ -545,6 +546,41 @@ def test_deletion_plan_date_boundaries(monkeypatch, client, repo):
     assert "1 protected and 1 without an" in html
     assert "2027-01-19 UTC" in html
     assert not repo.transitions
+
+
+def test_deletion_plan_reports_each_archived_objects_latest_failure(monkeypatch, client, repo):
+    collection, package = "Collection:CAS0002D", "Package:CAS00013"
+    now = datetime.now(timezone.utc)
+    archived = now - timedelta(days=1)
+    rows = [
+        {"ObjectKey": key, "ObjectType": key.split(":")[0], "ObjectName": key, "LastArchivedUtc": archived,
+         "LifecycleStage": "Archived", "SizeBytes": None, "OpenFindingCount": 0} for key in (collection, package)
+    ]
+    monkeypatch.setattr(repo, "archived_objects", lambda: rows)
+    monkeypatch.setattr(repo, "get_object", lambda key: next(row for row in rows if row["ObjectKey"] == key))
+    monkeypatch.setattr(repo, "deletion_runs_since", lambda since: [
+        {"StartedUtc": now, "CompletedUtc": now, "Notes":
+         f"{collection} NOT deleted (Failed): ConfigMgr SQL error.\n"
+         f"HY007\n{package} NOT deleted (Ambiguous): More than one object matched."},
+        {"StartedUtc": archived - timedelta(days=1), "CompletedUtc": archived, "Notes":
+         f"{collection} NOT deleted (Failed): Stale error."},
+    ])
+    monkeypatch.setattr(repo, "archive_snapshot", lambda key: {
+        "MetadataJson": json.dumps({"configMgr": {"collectionDependencies": [
+            {"SourceCollectionID": "CAS0002D", "DependentCollectionID": "CAS00030", "RelationshipType": 2}
+        ]}}),
+    } if key == collection else {})
+    exported = _csv(client, "/deletion-plan/export.csv")
+    assert {row["ObjectKey"]: row["DeletionOutcome"] for row in exported} == {
+        collection: "Failed", package: "Failed (Ambiguous)",
+    }
+    html = client.get(f"/objects/{collection}").get_data(as_text=True)
+    assert "Last recorded outcome: Failed" in html and "HY007" in html
+    assert "CAS00030" in html and "Include rule" in html
+    assert "More than one object matched" not in html and "Stale error" not in html
+    html = client.get(f"/objects/{package}").get_data(as_text=True)
+    assert "Last recorded outcome: Failed (Ambiguous)" in html and "More than one object matched" in html
+    assert "HY007" not in html
 
 
 def test_exports_do_not_label_unavailable_reports_as_empty_csv():

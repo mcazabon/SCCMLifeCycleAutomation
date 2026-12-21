@@ -199,6 +199,17 @@ def test_delete_dry_run_changes_nothing(monkeypatch):
     assert not hk.statements and not hk.stage_runs
 
 
+def test_delete_preserves_failures_after_long_provider_diagnostics(monkeypatch):
+    hk = FakeHk(objects=_archived_objects())
+    monkeypatch.setattr(delete, "HkDb", lambda _conn: hk)
+    monkeypatch.setattr(delete, "delete_in_configmgr", lambda object_type, object_id, runner:
+                        delete.DeleteResult("Failed", message="HY007 " * 800 if object_type == "Collection"
+                                            else f"Could not remove {object_id}"))
+    assert delete.run_delete(SETTINGS, "Reviewer", today=dt.date(2026, 12, 20)) == 1
+    notes = hk.stage_runs[0]["Notes"]
+    assert "TaskSequence:CAS00006 NOT deleted (Failed): Could not remove CAS00006" in notes[4000:]
+
+
 def test_delete_retention_override_makes_recent_archives_due_and_is_recorded(monkeypatch):
     hk = FakeHk(objects=_archived_objects())
     monkeypatch.setattr(delete, "HkDb", lambda _conn: hk)
